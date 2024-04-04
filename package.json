@@ -1,0 +1,24 @@
+{
+  "name": "reactfuncoutjs",
+  "version": "1.0.0-SNAPSHOT",
+  "description": "Take functions from inside React components in a separate file",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "build": "tsc",
+    "reactfuncount": "npm run build && node dist/index.js"
+  },
+  "keywords": [],
+  "author": "Demetre Iobashvili",
+  "license": "ISC",
+  "devDependencies": {
+    "@types/lodash": "^4.17.0",
+    "@types/node": "^20.11.30",
+    "typescript": "^5.4.3"
+  },
+  "dependencies": {
+    "lodash": "^4.17.21",
+    "preact": "^10.20.1",
+    "ts-morph": "^22.0.0"
+  }
+}
