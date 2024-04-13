@@ -31,7 +31,6 @@ function getFunctionsList(nextFunction: FunctionStackType): string[] {
 
 async function writeToFile(filePath: string, data: string[]) {
     const joinedData = await prettier.format(data.join('\n\n'), {parser: 'babel'});
-    // const joinedData = data.join(';');
     fs.writeFileSync(filePath, joinedData);
 }
 

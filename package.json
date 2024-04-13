@@ -1,12 +1,12 @@
 {
-  "name": "reactfuncoutjs",
+  "name": "funkoutjs",
   "version": "1.0.0-SNAPSHOT",
-  "description": "Take functions from inside React components in a separate file",
+  "description": "Take functions out of functions",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "build": "tsc",
-    "reactfuncount": "npm run build && node dist/index.js"
+    "funkoutjs": "npm run build && node dist/index.js"
   },
   "keywords": [],
   "author": "Demetre Iobashvili",
