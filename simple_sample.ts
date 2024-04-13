@@ -24,6 +24,9 @@ function func1() {
         function func7() {
             console.log('func7');
         }
+
+        func6();
+        func7();
     }
 
     func2();

@@ -1,14 +1,14 @@
 import path from 'path';
 import ts from 'typescript';
 import {FunctionDeclaration, Project, SourceFile} from "ts-morph";
-import cloneDeep from 'lodash/cloneDeep';
+import * as fs from "node:fs";
+import prettier from 'prettier';
 
-// let varDeclarations = nextFunction.getVariableDeclarations();
 
 type FunctionStackType = SourceFile | FunctionDeclaration;
 
-function getFunctionsList(nextFunction: FunctionStackType): FunctionStackType[] {
-    let functionsList: FunctionStackType[] = [];
+function getFunctionsList(nextFunction: FunctionStackType): string[] {
+    let functionsList: string[] = [];
     let functionStack: FunctionStackType[] = [nextFunction];
     while (functionStack.length > 0) {
         const nextFunction: FunctionStackType | undefined = functionStack.pop();
@@ -18,19 +18,25 @@ function getFunctionsList(nextFunction: FunctionStackType): FunctionStackType[] 
             if (subFunctions.length > 0) {
                 for (const subFunction of subFunctions) {
                     functionStack.push(subFunction);
-                    nextFunctionStr = nextFunctionStr.replace(subFunction.getFullText().trim(), '//Cutout');
+                    nextFunctionStr = nextFunctionStr.replace(subFunction.getFullText(), '');
                 }
-                console.log(`${nextFunctionStr} \n`);
+                nextFunctionStr !== '' && functionsList.push(nextFunctionStr.trim());
             } else {
-                functionsList.push(nextFunction);
+                functionsList.push(nextFunction.getFullText().trim());
             }
         }
     }
     return functionsList;
 }
 
-function main() {
-    const componentName = process.argv[2];
+async function writeToFile(filePath: string, data: string[]) {
+    const joinedData = await prettier.format(data.join('\n\n'), {parser: 'babel'});
+    // const joinedData = data.join(';');
+    fs.writeFileSync(filePath, joinedData);
+}
+
+async function main() {
+    const componentName: string = process.argv[2];
     if (!componentName) {
         console.log('Usage: npm run reactfuncout <ComponentName>');
         process.exit(1);
@@ -42,10 +48,12 @@ function main() {
             module: ts.ModuleKind.CommonJS,
         },
     });
-    const sourceFile = project.addSourceFileAtPath(componentPath);
-    const functionsList = getFunctionsList(sourceFile);
-    console.log('PARSING COMPLETE');
-    // functionsList.forEach((nextFunction: FunctionStackType) => console.log(nextFunction.getFullText()));
+    const sourceFile: SourceFile = project.addSourceFileAtPath(componentPath);
+    console.log(`Parsing file ${componentName}`);
+    const functionsList: string[] = getFunctionsList(sourceFile);
+    functionsList.forEach((nextFunction: string) => console.log(nextFunction));
+    await writeToFile(`./generated/${componentName}.ts`, functionsList);
+    console.info('WRITING COMPLETE');
 }
 
 main();
