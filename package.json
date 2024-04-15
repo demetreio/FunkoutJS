@@ -6,12 +6,15 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "build": "tsc",
-    "funkoutjs": "npm run build && node dist/index.js"
+    "funkoutjs": "npm run build && node dist/index.js",
+    "babelfunkout": "npm run build && node dist/babel/babelFuncout.js"
   },
   "keywords": [],
   "author": "Demetre Iobashvili",
   "license": "ISC",
   "devDependencies": {
+    "@types/babel__generator": "^7.6.8",
+    "@types/babel__traverse": "^7.20.5",
     "@types/lodash": "^4.17.0",
     "@types/node": "^20.11.30",
     "@types/prettier": "^3.0.0",
@@ -19,6 +22,10 @@
     "typescript": "^5.4.3"
   },
   "dependencies": {
+    "@babel/generator": "^7.24.4",
+    "@babel/parser": "^7.24.4",
+    "@babel/traverse": "^7.24.1",
+    "@babel/types": "^7.24.0",
     "lodash": "^4.17.21",
     "preact": "^10.20.1",
     "ts-morph": "^22.0.0"
