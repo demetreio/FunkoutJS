@@ -32,8 +32,8 @@ function func1() {
 }`;
 
 const ast = parser.parse(sampleTestCode, {
-  sourceType: "module",
-  plugins: ["typescript"],
+    sourceType: "module",
+    plugins: ["typescript"],
 });
 
 // Step 2: Create a new, empty AST
@@ -41,12 +41,12 @@ const newAST = t.file(t.program([]));
 
 // Step 3: Traverse and extract functions
 traverse(ast, {
-  FunctionDeclaration(path) {
-    const newNode = t.cloneNode(path.node);
-    newAST.program.body.push(newNode);
-  },
+    FunctionDeclaration(path) {
+        const newNode = t.cloneNode(path.node);
+        newAST.program.body.push(newNode);
+    },
 });
 
 // Step 4: Generate code from the new AST
-const { code: generatedCode } = generate(newAST);
+const {code: generatedCode} = generate(newAST);
 console.log(generatedCode);

@@ -1,17 +1,52 @@
 {
   "name": "funkoutjs",
-  "version": "1.0.0-SNAPSHOT",
-  "description": "Take functions out of functions",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "build": "tsc",
-    "funkoutjs": "npm run build && node dist/index.js",
-    "babelfunkout": "npm run build && node dist/babel/babelFuncout.js"
+  "version": "0.1.0",
+  "description": "Extract (flatten) nested functions (declarations, arrows, expressions, methods) from JS/TS source using ts-morph.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "funkout": "dist/index.js"
   },
-  "keywords": [],
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./extractor": {
+      "require": "./dist/extractor.js",
+      "default": "./dist/extractor.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist",
+    "dev": "tsc -w -p tsconfig.build.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "format": "prettier --write .",
+    "lint:types": "tsc --noEmit -p tsconfig.build.json",
+    "prepare": "npm run build"
+  },
+  "keywords": [
+    "functions",
+    "extraction",
+    "ts-morph",
+    "typescript",
+    "code-analysis",
+    "refactor"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/your-user/funkoutjs.git"
+  },
   "author": "Demetre Iobashvili",
-  "license": "ISC",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "sideEffects": false,
   "devDependencies": {
     "@types/babel__generator": "^7.6.8",
     "@types/babel__traverse": "^7.20.5",
@@ -19,7 +54,8 @@
     "@types/node": "^20.11.30",
     "@types/prettier": "^3.0.0",
     "prettier": "^3.2.5",
-    "typescript": "^5.4.3"
+    "typescript": "^5.4.3",
+    "vitest": "^1.6.0"
   },
   "dependencies": {
     "@babel/generator": "^7.24.4",
