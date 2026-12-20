@@ -6,13 +6,24 @@ fail() {
   exit 1
 }
 
+[[ $(git rev-parse HEAD) == "$RELEASE_SHA" ]] || fail "unexpected checkout"
 snapshot=$(node -p "require('./package.json').version")
+
+# A release branch may have published this exact tree before the PR closed.
+# Leave the outputs empty so the workflow skips publishing a second time.
+if [[ $GITHUB_REF == refs/heads/master && $snapshot =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+  git show-ref --verify --quiet "refs/tags/v$snapshot" &&
+  git merge-base --is-ancestor "refs/tags/v$snapshot" HEAD &&
+  [[ $(git rev-parse "refs/tags/v$snapshot^{tree}") == "$(git rev-parse 'HEAD^{tree}')" ]]; then
+  echo "master already matches v$snapshot"
+  exit 0
+fi
+
 [[ $snapshot =~ ^([0-9]+\.[0-9]+\.)([0-9]+)-SNAPSHOT$ ]] || fail "expected X.Y.Z-SNAPSHOT, got $snapshot"
 release=${snapshot%-SNAPSHOT}
 next="${BASH_REMATCH[1]}$((10#${BASH_REMATCH[2]} + 1))-SNAPSHOT"
 tag="v$release"
 develop=$(git rev-parse origin/develop)
-[[ $(git rev-parse HEAD) == "$RELEASE_SHA" ]] || fail "unexpected checkout"
 
 case "$GITHUB_REF" in
   refs/heads/master)

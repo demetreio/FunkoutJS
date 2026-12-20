@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## Unreleased
 
+- Fixed parsing of anonymous function snippets with a semicolon followed by a comment.
+- Skip duplicate publication when a merge into `master` exactly matches an existing release tag in its history.
+
 ## [1.0.1] - 2026-12-20
 
 - Migrated the library, CLI and release tests to TypeScript and Jest. Type checks now include the tests.

@@ -117,6 +117,15 @@ test('pasted anonymous functions and one-line arrows produce runnable snippets',
   expect(() => extractFunctionsFromCode('function (x) {')).toThrow(SyntaxError);
 });
 
+test('a trailing comment after a semicolon does not break anonymous snippets', () => {
+  for (const suffix of ['; // note', '; /* note */', ' /* keep */ ; // end']) {
+    const [snippet] = extractFunctionsFromCode(`function (x) { return x; }${suffix}`);
+    expect(runInNewContext(`(${snippet})(7)`)).toBe(7);
+  }
+  const [generator] = extractFunctionsFromCode('async function* (x) { yield x; }; // note');
+  expect(generator).toMatch(/^async function\* anonymousFunc/);
+});
+
 test('anonymous callbacks, IIFEs and returned functions are distinct, even on one line', () => {
   const code = [
     'export default function () { return function (x) { return x; }; }',

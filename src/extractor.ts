@@ -58,10 +58,9 @@ function snippetName(fn: Callable): string {
 /** Return function snippets in source order. These may still refer to enclosing bindings. */
 export function extractFunctionsFromCode(code: string, options: ExtractOptions = {}): string[] {
   const selected = selectFunctions(options);
-  // A pasted anonymous function needs expression context to parse on its own.
-  const input = /^\s*(?:async[ \t]+)?function\s*\*?\s*[(<]/.test(code)
-    ? `(${code.trimEnd().replace(/;$/, '')}\n)`
-    : code;
+  // Give a pasted function expression context without enclosing any trailing
+  // semicolon or comment in parentheses. The parser never executes this code.
+  const input = /^\s*(?:async[ \t]+)?function\s*\*?\s*[(<]/.test(code) ? `void ${code}` : code;
   const { source } = parseSource(input, options.fileName);
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   const snippets: string[] = [];

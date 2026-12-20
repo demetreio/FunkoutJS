@@ -50,19 +50,21 @@ test('a develop merge tags the tested version on master and advances the snapsho
     process.platform === 'win32'
       ? path.resolve(git('--exec-path'), '../../../bin/bash.exe')
       : 'bash';
-  execFileSync(bash, [path.resolve(__dirname, '../scripts/release.sh')], {
-    cwd,
-    stdio: 'pipe',
-    timeout: 60_000,
-    env: {
-      ...env,
-      npm_config_offline: 'true',
-      GITHUB_REF: 'refs/heads/master',
-      GITHUB_OUTPUT: output,
-      RELEASE_SHA: merge,
-    },
-  });
+  const release = (sha: string, outputFile: string) =>
+    execFileSync(bash, [path.resolve(__dirname, '../scripts/release.sh')], {
+      cwd,
+      stdio: 'pipe',
+      timeout: 60_000,
+      env: {
+        ...env,
+        npm_config_offline: 'true',
+        GITHUB_REF: 'refs/heads/master',
+        GITHUB_OUTPUT: outputFile,
+        RELEASE_SHA: sha,
+      },
+    });
 
+  release(merge, output);
   expect(JSON.parse(readFileSync(path.join(cwd, 'tested-version.json'), 'utf8'))).toBe('2.3.9');
   expect(readFileSync(output, 'utf8').trim().split(/\r?\n/)).toEqual([
     'tag=v2.3.9',
@@ -85,4 +87,23 @@ test('a develop merge tags the tested version on master and advances the snapsho
     expect(lock.version).toBe(version);
     expect(lock.packages[''].version).toBe(version);
   }
+
+  // A release branch may have already published the tree merged into master.
+  const next = published('rev-parse', 'develop');
+  git('switch', '--detach', stable);
+  git('commit', '--allow-empty', '-m', 'Sync published tree to master');
+  const sync = git('rev-parse', 'HEAD');
+  git('push', 'origin', 'HEAD:master');
+  writeFileSync(output, '');
+  release(sync, output);
+  expect(readFileSync(output, 'utf8')).toBe('');
+  expect(published('rev-parse', 'master')).toBe(sync);
+  expect(published('rev-parse', 'develop')).toBe(next);
+  expect(published('tag', '--list')).toBe('v2.3.9');
+
+  writeFileSync(path.join(cwd, 'changed.txt'), 'different tree');
+  git('add', 'changed.txt');
+  git('commit', '-m', 'Change the contents without changing the version');
+  const changed = git('rev-parse', 'HEAD');
+  expect(() => release(changed, output)).toThrow(/expected X.Y.Z-SNAPSHOT/);
 }, 60_000);
