@@ -1,6 +1,6 @@
 {
   "name": "funkoutjs",
-  "version": "1.0.1-SNAPSHOT",
+  "version": "1.0.2-SNAPSHOT",
   "description": "Move independent nested functions to file scope or extract function snippets from JavaScript and TypeScript.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
