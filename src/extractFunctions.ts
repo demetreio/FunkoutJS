@@ -65,6 +65,19 @@ function isDirectCall(id: ts.Identifier) {
   return ts.isCallExpression(id.parent) && id.parent.expression === id;
 }
 
+function isNarrowed(checker: ts.TypeChecker, ref: ts.Symbol, id: ts.Identifier) {
+  if (!(ref.flags & ts.SymbolFlags.Variable)) return false;
+  const declared = checker.getTypeOfSymbolAtLocation(ref, id.getSourceFile());
+  if (ts.isShorthandPropertyAssignment(id.parent)) {
+    // The property has a separate symbol. Its inferred type can also widen
+    // a literal (e.g. 42 to number) without any enclosing guard.
+    const used = checker.getTypeAtLocation(id);
+    return used !== declared && used !== checker.getBaseTypeOfLiteralType(declared);
+  }
+  // Assignable union members can still expose different properties.
+  return checker.getTypeOfSymbolAtLocation(ref, id) !== declared;
+}
+
 function importsAtRuntime(statement: ts.Statement): boolean {
   if (ts.isImportDeclaration(statement)) return !statement.importClause?.isTypeOnly;
   if (ts.isImportEqualsDeclaration(statement)) return !statement.isTypeOnly;
@@ -74,6 +87,11 @@ function importsAtRuntime(statement: ts.Statement): boolean {
 const globalObjects = new Set(['globalThis', 'window', 'self', 'global']);
 
 function accessedProperty(node: ts.Node): string | undefined {
+  if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && !node.dotDotDotToken) {
+    const key = node.propertyName ?? node.name;
+    if (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) return key.text;
+  }
+  if (!ts.isExpression(node)) return;
   const access = node.parent;
   if (ts.isPropertyAccessExpression(access) && access.expression === node) {
     return access.name.text;
@@ -152,11 +170,13 @@ function dependenciesOf(node: Helper, checker: ts.TypeChecker): Set<ts.Symbol> |
         !isDirectCall(child)
       )
         return true;
-      if (
-        ref?.declarations?.some((d) => d.pos < node.pos || d.end > node.end) &&
-        checker.resolveName(child.text, source, ref.flags, false) !== ref
-      ) {
-        required.add(ref);
+      if (ref?.declarations?.some((d) => d.pos < node.pos || d.end > node.end)) {
+        if (checker.resolveName(child.text, source, ref.flags, false) !== ref) {
+          required.add(ref);
+        } else if (isNarrowed(checker, ref, child)) {
+          // A guard in the enclosing function may be lost at file scope.
+          return true;
+        }
       }
     }
     // forEachChild skips JSDoc. Only visit comments owned by this node,
@@ -180,14 +200,19 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
   const globalProperties = new Set<string>();
   let dynamicScope = false;
 
+  function canReadBindings(name: string | undefined) {
+    return name === 'eval' || (!isModule && name === 'Function');
+  }
+
   function collect(node: ts.Node) {
-    // Indirect eval can observe lifted globals even when the property is
-    // saved for later. Check accesses before filtering out property names.
-    const key = ts.isExpression(node) ? accessedProperty(node) : undefined;
-    if (ts.isWithStatement(node) || key === 'eval') dynamicScope = true;
+    // Check properties even when saved for later. In sloppy code a callee
+    // can also reveal a directly called helper's identity through .caller.
+    const key = accessedProperty(node);
+    if (ts.isWithStatement(node) || canReadBindings(key) || (!strict && key === 'caller'))
+      dynamicScope = true;
     const isName = ts.isIdentifier(node) && !isPropertyName(node);
     if (isName) {
-      if (node.text === 'eval') dynamicScope = true;
+      if (canReadBindings(node.text)) dynamicScope = true;
       if (!names.has(node.text)) names.set(node.text, []);
       names.get(node.text)!.push(node);
     }
@@ -317,6 +342,7 @@ export function parseSource(code: string, fileName = 'input.ts') {
     jsx: ts.JsxEmit.Preserve,
     noLib: true,
     noResolve: true,
+    strictNullChecks: true,
     types: [],
   };
   const program = ts.createProgram([source.fileName], options, {

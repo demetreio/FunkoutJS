@@ -115,15 +115,19 @@ can move together, including mutually recursive functions.
 - Closures over local state or types, including JSDoc types, stay in place.
   So do conflicting names, functions passed as values and helpers that depend
   on context such as `this`, `arguments` or JSX.
+- A helper that reads a file-scope variable with a narrowed type stays local.
+  This protects checks such as `if (!value) return` in the enclosing function.
+  The check is conservative and can also keep a helper that performs its own guard.
 - In scripts, global object properties can conflict with lifted declarations.
   In modules with runtime imports or re-exports, called `const` helpers stay
   local to avoid initialization errors in circular imports.
 - Generators and async generators stay local so separate calls to the
   enclosing function keep their own iterator prototypes.
-- Files with `with`, direct `eval` references, or property accesses such as
-  `globalThis.eval` and `globalThis['eval']` are left alone. In scripts, this
-  precaution also applies when the global object is passed around or accessed
-  through an unknown key.
+- Files with `with`, direct `eval` references or property accesses such as
+  `globalThis.eval` are left alone. Scripts also stay unchanged if they
+  reference `Function`, pass the global object around or access it through
+  an unknown key. In non-strict scripts, reading `.caller` can expose the
+  identity of a helper, so it also prevents lifting.
 
 Files with no eligible helpers are returned unchanged. Changed files are
 formatted with Prettier.

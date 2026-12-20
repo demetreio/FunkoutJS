@@ -142,6 +142,65 @@ test('an eval reference saved for later also prevents lifting', async () => {
   }
 });
 
+test('sloppy caller access preserves the helper identity of each invocation', async () => {
+  for (const body of [
+    'return inspect.caller;',
+    "return inspect['caller'];",
+    'const { caller: calledBy } = inspect; return calledBy;',
+  ]) {
+    const code = `
+      function inspect() { ${body} }
+      function outer() {
+        function helper() { return inspect(); }
+        return helper();
+      }
+    `;
+    assert.equal(await checkBehavior(code, 'outer() === outer()'), code);
+  }
+});
+
+test('the Function constructor cannot observe new script globals', async () => {
+  for (const access of [
+    'Function',
+    'new Function',
+    'globalThis.Function',
+    "globalThis['Function']",
+  ]) {
+    const code = `
+      'use strict';
+      function outer() {
+        function helper() {}
+        const local = () => 1;
+        return ${access}('return typeof helper + ":" + typeof local')();
+      }
+    `;
+    assert.equal(await checkBehavior(code, 'outer()'), code);
+  }
+  const saved = `
+    const inspect = Function;
+    function outer() { const helper = () => 1; return inspect('return typeof helper')(); }
+  `;
+  assert.equal(await checkBehavior(saved, 'outer()'), saved);
+});
+
+test('strict caller access and module references to Function still allow safe lifts', async () => {
+  const strict = `
+    'use strict';
+    function outer(data) { function helper() { return 1; } return data.caller + helper(); }
+  `;
+  assert.deepEqual(topLevel(await checkBehavior(strict, 'outer({ caller: 2 })')), [
+    'outer',
+    'helper',
+  ]);
+  const moduleCode = `
+    export function outer() {
+      function helper() { return 1; }
+      return helper() + Function('return 2')();
+    }
+  `;
+  assert.deepEqual(topLevel(await extractFunctions(moduleCode, 'case.mjs')), ['outer', 'helper']);
+});
+
 test('keeps local reads, writes, shorthand references and their callers together', async () => {
   const output = await checkBehavior(
     `
@@ -316,6 +375,56 @@ function checkTypes(code, file) {
     [],
   );
 }
+
+test('keeps helpers that depend on enclosing narrowing of a file-scope binding', async () => {
+  const code = `
+    declare const value: { n: number } | undefined;
+    function outer() {
+      if (!value) return;
+      const helper = () => value.n;
+      return helper();
+    }
+  `;
+  checkTypes(code, 'case.ts');
+  const output = await extractFunctions(code, 'case.ts');
+  checkTypes(output, 'case.ts');
+  assert.equal(output, code);
+});
+
+test('narrowing can make an optional property visible even on assignable union members', async () => {
+  const code = `
+    declare const value: { id: number } | { id: number; label?: string };
+    function outer() {
+      const readId = () => value.id;
+      if (!('label' in value)) return;
+      const readLabel = function () { return value.label; };
+      return [readLabel(), readId()];
+    }
+  `;
+  checkTypes(code, 'case.ts');
+  const output = await extractFunctions(code, 'case.ts');
+  checkTypes(output, 'case.ts');
+  assert.deepEqual(topLevel(output), ['readId', 'value', 'outer']);
+});
+
+test('narrowing in a shorthand property is preserved in the return type', async () => {
+  const code = `
+    declare const value: string | number;
+    function outer(): { value: string } | undefined {
+      if (typeof value !== 'string') return;
+      const helper = () => ({ value });
+      return helper();
+    }
+  `;
+  checkTypes(code, 'case.ts');
+  const output = await extractFunctions(code, 'case.ts');
+  checkTypes(output, 'case.ts');
+  assert.equal(output, code);
+
+  const literal =
+    'const n = 42; function outer() { const helper = () => ({ n }); return helper(); }';
+  assert.deepEqual(topLevel(await extractFunctions(literal)), ['helper', 'n', 'outer']);
+});
 
 test('polymorphic this types stay inside their class', async () => {
   const code = `
