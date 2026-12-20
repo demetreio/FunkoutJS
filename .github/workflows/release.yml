@@ -1,0 +1,68 @@
+name: Test and release FunkoutJS
+
+on:
+  pull_request:
+  push:
+    branches: ['release/*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Install the archive in an empty project
+        run: |
+          archive=$(npm pack --ignore-scripts --silent)
+          consumer=$(mktemp -d)
+          cp samples/simple_sample.ts "$consumer/names.ts"
+          cd "$consumer"
+          echo '{"private":true}' > package.json
+          npm install --ignore-scripts "$GITHUB_WORKSPACE/$archive"
+          npx --offline funkout names.ts --refactor -o result.ts
+          grep -q '^function initial(' result.ts
+          node --input-type=module -e "import { extractFunctions } from 'funkoutjs'; await extractFunctions('');"
+          node -e "require('funkoutjs/extractor').extractFunctionsFromCode('')"
+
+  release:
+    # Only a new release branch or an explicit dispatch on develop can release.
+    if: >-
+      (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: funkoutjs-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test, tag the release and merge the next snapshot into develop
+        id: release
+        run: bash scripts/release.sh
+      - name: Publish the tested package on GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          ARCHIVE: ${{ steps.release.outputs.archive }}
+        run: gh release create "$TAG" "$ARCHIVE" --verify-tag --title "$TAG" --generate-notes

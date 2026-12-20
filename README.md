@@ -1,119 +1,140 @@
-# funkoutjs
+# FunkoutJS
 
-Extract ("funk out") every nested function-like construct from JavaScript / TypeScript source and flatten them into standalone function declarations. Supports:
-
-- Named function declarations
-- Arrow functions (block & concise bodies)
-- Function expressions
-- Methods (class & object literal), getters & setters
-- Class property arrow/function initializers
-- IIFEs (callee + returned inline functions)
-- Returned arrow/functions inside other functions
-- Callback / argument inline functions (e.g. map( v => ... ))
-
-Built on top of [ts-morph] for precise AST navigation. Ships both a library API and a CLI.
+Move independent nested functions to file scope in JavaScript, TypeScript, JSX and TSX.
+Use the command line to preview a refactor or call the library from your own tools.
 
 ## Install
 
-```bash
-npm install funkoutjs --save-dev
-# or
-pnpm add -D funkoutjs
-# or
-yarn add -D funkoutjs
+Use Node.js 20 or newer. Install the package archive from a
+[GitHub release](https://github.com/demetreio/FunkoutJS/releases) or a local build.
+For example, with the development archive in your project directory, run
+
+```sh
+npm install --save-dev ./funkoutjs-1.0.0-SNAPSHOT.tgz
+npx funkout --help
 ```
 
-## CLI Usage
+Replace the filename with the archive you downloaded. To build an archive from
+a checkout, run `npm ci` and `npm pack` in the repository. You can also install
+the current development branch directly if you have Git access.
 
-```bash
-npx funkout path/to/file.ts
+```sh
+npm install --save-dev git+https://github.com/demetreio/FunkoutJS.git#develop
 ```
 
-Options:
-```
---format              Format each function with prettier before output
---parser <name>       Prettier parser (default: babel-ts)
---output <file>       Write output to a file (overwrites)
---json                Emit JSON array instead of plain text
---no-dedupe           Do not deduplicate by start position
---version             Show version
---help                Show help
-```
+## Refactor a file
 
-Examples:
-```bash
-# Print all flattened functions
-npx funkout src/someFile.ts
-
-# Pretty-print each function
-npx funkout src/someFile.ts --format
-
-# Emit JSON array to file
-npx funkout src/someFile.ts --json --output extracted.json
-
-# Keep duplicates (for analysis / debugging)
-npx funkout src/someFile.ts --no-dedupe
-```
-
-## Library API
+Save this example as `names.ts`.
 
 ```ts
-import { extractFunctionsFromCode, extractAndFormat } from 'funkoutjs';
+export function initials(first: string, last: string) {
+  function initial(name: string) {
+    return name.trim().slice(0, 1).toUpperCase();
+  }
 
-const code = `function outer(){ function inner(){ console.log('hi'); } inner(); }`;
-
-// Raw extraction
-const list = extractFunctionsFromCode(code); // string[]
-
-// Extract + Prettier format
-const formatted = await extractAndFormat(code, { format: true, prettierParser: 'babel-ts' });
+  return initial(first) + initial(last);
+}
 ```
 
-### `extractFunctionsFromCode(code: string, options?: ExtractOptions): string[]`
-Returns an array of standalone `function ...` code strings.
+Preview the new file, then write it to a separate path.
 
-### `extractAndFormat(code: string, options?: ExtractOptions & { format: true }): Promise<string[]>`
-Same as above but formats each function string via Prettier.
+```sh
+npx funkout names.ts --refactor
+npx funkout names.ts --refactor -o names.refactored.ts
+```
 
-### Options (`ExtractOptions`)
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `dedupe` | boolean | `true` | Deduplicate by start position in source file. |
-| `format` | boolean | `false` | (Only in `extractAndFormat`) Format each function. |
-| `prettierParser` | string | `babel-ts` | Parser passed to Prettier. |
-| `includeWrapperReturns` | boolean | *reserved* | Future: exclude trivial wrappers returning a single function. |
+The exported function keeps its signature. The helper moves to file scope and
+stays private to the module.
 
-## Output Characteristics
-- Every function-like is normalized to a `function name(...) { ... }` form.
-- Arrow concise bodies are wrapped with `return`.
-- Anonymous arrows/expressions are given contextual synthetic names (e.g. `map_arg0`).
-- Async / generator markers are preserved (e.g. `async function`, `function *name`).
+```ts
+export function initials(first: string, last: string) {
+  return initial(first) + initial(last);
+}
 
-## Limitations / Roadmap
-- JSX attribute arrow/functions not yet explicitly named differently from generic args.
-- Potential duplicate synthetic names when same pattern repeats (currently deduped by position). A future option will append a stable suffix.
-- Wrapper-return suppression flag (`includeWrapperReturns`) planned.
-- Source maps to original spans could be exposed in a structured mode.
+function initial(name: string) {
+  return name.trim().slice(0, 1).toUpperCase();
+}
+```
 
-## Contributing
-1. Fork & clone
-2. `npm install`
-3. `npm run build` / `npm test`
-4. Create a feature branch
-5. Submit PR with concise description & before/after examples
+The CLI prints to standard output by default. `-o` creates missing directories
+and replaces an existing output file. It refuses to overwrite the input or
+write through linked paths. Relative imports keep their original paths, so
+write beside the input if you plan to run the result.
 
-Coding guidelines:
-- Keep extraction pure & deterministic.
-- Avoid regex-based structural edits; rely on AST positions.
-- Add at least one Vitest covering new constructs.
+## Inspect functions
 
-## Changelog
-See [CHANGELOG.md](./CHANGELOG.md)
+Without `--refactor`, FunkoutJS lists function snippets in source order. The
+list includes declarations, arrows, function expressions, methods, accessors
+and callbacks. Use these snippets for analysis. They can still depend on
+surrounding variables, and generated names can repeat.
 
-## License
-[MIT](./LICENSE)
+```sh
+npx funkout names.ts
+npx funkout names.ts --json --format -o functions.json
+```
 
----
-Made with curiosity. PRs welcome.
+| Option                          | Effect                                                                           |
+| ------------------------------- | -------------------------------------------------------------------------------- |
+| `--refactor`                    | Return the complete file with eligible helpers moved.                            |
+| `-o, --output <path>`           | Write either mode's output to a file.                                            |
+| `--json`                        | Return a JSON array of snippet strings.                                          |
+| `--format`                      | Format snippets with Prettier.                                                   |
+| `--parser <name>`               | Select a Prettier parser for `--format`. Defaults to `babel-ts`.                 |
+| `--no-dedupe`                   | Include the original snippet when removing nested declarations changes its body. |
+| `--sample`                      | Refactor a relative path under `samples/` into `generated/`.                     |
+| `-h, --help` or `-v, --version` | Show help or the installed version.                                              |
 
-[ts-morph]: https://github.com/dsherret/ts-morph
+## Library
+
+```js
+import { readFile } from 'node:fs/promises';
+import { extractFunctions, extractFunctionsFromCode } from 'funkoutjs';
+
+const code = await readFile('names.ts', 'utf8');
+const refactored = await extractFunctions(code, 'names.ts');
+const snippets = extractFunctionsFromCode(code, { fileName: 'names.ts' });
+```
+
+CommonJS callers can use `require('funkoutjs')`. TypeScript declarations are
+included. Pass a filename to select the syntax, especially for JSX or TSX.
+The default is `input.ts`. The library reads the supplied string and never
+executes the input.
+
+- `extractFunctions(code, fileName?)` returns a promise for the complete file.
+- `extractFunctionsFromCode(code, options?)` returns a string array. Options include `fileName` and `dedupe` (default `true`).
+- `extractFunctionsFromSourceFile(source, options?)` accepts TypeScript and ts-morph source files.
+- `extractAndFormat(code, options?)` returns a promise for the snippet list. Set `format: true` to format it and optionally set `prettierParser`.
+- `formatFunctions(list, parser?)` formats an existing snippet list asynchronously.
+
+## What stays local
+
+The refactor considers named function declarations and single `const` bindings
+to arrows or function expressions directly inside function bodies. Helpers
+can move together, including mutually recursive functions.
+
+- Closures over local state or types, including JSDoc types, stay in place.
+  So do conflicting names, functions passed as values and helpers that depend
+  on context such as `this`, `arguments` or JSX.
+- A helper that reads a file-scope variable with a narrowed type stays local.
+  This protects checks such as `if (!value) return` in the enclosing function.
+  The check is conservative and can also keep a helper that performs its own guard.
+- In scripts, global object properties can conflict with lifted declarations.
+  In modules with runtime imports or re-exports, called `const` helpers stay
+  local to avoid initialization errors in circular imports.
+- Generators and async generators stay local so separate calls to the
+  enclosing function keep their own iterator prototypes.
+- Files with `with`, direct `eval` references or property accesses such as
+  `globalThis.eval` are left alone. Scripts also stay unchanged if they
+  reference `Function`, pass the global object around or access it through
+  an unknown key. In non-strict scripts, reading `.caller` can expose the
+  identity of a helper, so it also prevents lifting.
+
+Files with no eligible helpers are returned unchanged. Changed files are
+formatted with Prettier.
+
+Analysis covers one file at a time. Review shared globals and run your project's
+type checks and tests before replacing source files.
+
+[Contributing](https://github.com/demetreio/FunkoutJS/blob/develop/CONTRIBUTING.md) ·
+[Changelog](https://github.com/demetreio/FunkoutJS/blob/develop/CHANGELOG.md) ·
+[MIT license](LICENSE)
