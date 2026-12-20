@@ -26,14 +26,18 @@ function helperName(node: Helper): ts.Identifier | undefined {
   const statements = node.parent.statements;
   const next = statements[statements.indexOf(node) + 1];
   if (next && isDirective(next)) return;
-  if (ts.isFunctionDeclaration(node)) return node.body && node.name;
+  // Even a direct generator call exposes the function's prototype through
+  // its iterator. Keep that prototype local to each enclosing invocation.
+  if (ts.isFunctionDeclaration(node))
+    return node.body && !node.asteriskToken ? node.name : undefined;
   const { flags, declarations } = node.declarationList;
   if (!(flags & ts.NodeFlags.Const) || declarations.length !== 1) return;
   const { name, initializer } = declarations[0];
   if (
     ts.isIdentifier(name) &&
     initializer &&
-    (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
+    (ts.isArrowFunction(initializer) ||
+      (ts.isFunctionExpression(initializer) && !initializer.asteriskToken))
   ) {
     return name;
   }
@@ -174,11 +178,13 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
   const strict = isModule || hasUseStrict(source);
   const canHaveImportCycle = source.statements.some(importsAtRuntime);
   const globalProperties = new Set<string>();
-  let unknownGlobalProperty = false;
   let dynamicScope = false;
 
   function collect(node: ts.Node) {
-    if (ts.isWithStatement(node)) dynamicScope = true;
+    // Indirect eval can observe lifted globals even when the property is
+    // saved for later. Check accesses before filtering out property names.
+    const key = ts.isExpression(node) ? accessedProperty(node) : undefined;
+    if (ts.isWithStatement(node) || key === 'eval') dynamicScope = true;
     const isName = ts.isIdentifier(node) && !isPropertyName(node);
     if (isName) {
       if (node.text === 'eval') dynamicScope = true;
@@ -186,8 +192,8 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
       names.get(node.text)!.push(node);
     }
     // In a script a top-level function is also a global object property.
-    // Unknown keys or escaped globals prevent lifting declarations, but
-    // don't affect lexical const bindings. Ignore locally shadowed globals.
+    // Unknown keys and escaped globals may also give access to eval,
+    // which can see lexical const bindings. Ignore locally shadowed globals.
     if (
       !isModule &&
       (node.kind === ts.SyntaxKind.ThisKeyword ||
@@ -195,8 +201,7 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
           globalObjects.has(node.text) &&
           !checker.resolveName(node.text, node, ts.SymbolFlags.Value, true)))
     ) {
-      const key = accessedProperty(node);
-      if (key === undefined || globalObjects.has(key)) unknownGlobalProperty = true;
+      if (key === undefined || globalObjects.has(key)) dynamicScope = true;
       else globalProperties.add(key);
     }
     if (ts.isFunctionDeclaration(node) || ts.isVariableStatement(node)) {
@@ -220,11 +225,7 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
 
   const movable = new Map<ts.Symbol, { helper: Helper; required: Set<ts.Symbol> }>();
   for (const [node, name] of candidates) {
-    if (
-      ts.isFunctionDeclaration(node) &&
-      (unknownGlobalProperty || globalProperties.has(name.text))
-    )
-      continue;
+    if (ts.isFunctionDeclaration(node) && globalProperties.has(name.text)) continue;
     const uses = names.get(name.text)!;
     // A circular import can call an exported function before any module
     // initializer runs. Only an unreferenced const is safe in that case.

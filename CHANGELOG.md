@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - Added whole-file refactoring through `funkout --refactor` and `extractFunctions`.
 - Added checks for closures, name collisions, circular imports, type dependencies and linked output paths.
+- Preserved iterator prototype identity for generators and skipped refactoring when indirect `eval` could observe lifted bindings.
 - Fixed JSX, accessors and nested declarations in snippet output. `--no-dedupe` now adds the original body only when the flattened body differs.
 - Consolidated the CLIs, parser, test runner and documentation. Removed the Babel demo and redundant examples.
 - Requires Node.js 20 or newer.

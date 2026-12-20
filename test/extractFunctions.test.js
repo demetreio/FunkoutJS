@@ -109,6 +109,39 @@ test('a local variable named self does not block unrelated helpers', async () =>
   assert.deepEqual(topLevel(output), ['outer', 'helper']);
 });
 
+test('indirect eval cannot see new global bindings after refactoring', async () => {
+  for (const access of [
+    'globalThis.eval',
+    "globalThis['eval']",
+    'this.eval',
+    'globalThis?.[`eval`]',
+  ]) {
+    const code = `
+      function outer() {
+        function helper() {}
+        const local = () => 1;
+        return ${access}('typeof helper + ":" + typeof local');
+      }
+    `;
+    const output = await checkBehavior(code, 'outer()');
+    assert.equal(output, code);
+  }
+});
+
+test('an eval reference saved for later also prevents lifting', async () => {
+  for (const binding of [
+    "const inspect = globalThis['eval'];",
+    'const { eval: inspect } = globalThis;',
+    "const inspect = globalThis['ev' + 'al'];",
+  ]) {
+    const code = `
+      ${binding}
+      function outer() { const helper = () => 1; return inspect("typeof helper"); }
+    `;
+    assert.equal(await checkBehavior(code, 'outer()'), code);
+  }
+});
+
 test('keeps local reads, writes, shorthand references and their callers together', async () => {
   const output = await checkBehavior(
     `
@@ -161,6 +194,29 @@ test('preserves escaping function identity, reassignment, and per-call state', a
   );
   assert.deepEqual(topLevel(output), ['factory', 'named', 'count', 'reassign']);
 });
+
+for (const kind of ['function*', 'async function*']) {
+  test(`${kind} declarations and expressions keep per-call iterator prototypes`, async () => {
+    for (const helper of [
+      `${kind} generate() { yield 1; }`,
+      `const generate = ${kind} () { yield 1; };`,
+    ]) {
+      const output = await checkBehavior(
+        `function factory() {
+          ${helper}
+          function independent() { return 1; }
+          independent();
+          return generate();
+        }`,
+        `const first = Object.getPrototypeOf(factory());
+         first.marker = 1;
+         const second = Object.getPrototypeOf(factory());
+         first !== second && !('marker' in second)`,
+      );
+      assert.deepEqual(topLevel(output), ['factory', 'independent']);
+    }
+  });
+}
 
 test('handles arrows, function expressions and calls before the outer declaration', async () => {
   const output = await checkBehavior(

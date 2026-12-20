@@ -118,8 +118,15 @@ can move together, including mutually recursive functions.
 - In scripts, global object properties can conflict with lifted declarations.
   In modules with runtime imports or re-exports, called `const` helpers stay
   local to avoid initialization errors in circular imports.
-- Files with `eval` or `with` are left alone. Files with no eligible helpers are
-  returned unchanged. Changed files are formatted with Prettier.
+- Generators and async generators stay local so separate calls to the
+  enclosing function keep their own iterator prototypes.
+- Files with `with`, direct `eval` references, or property accesses such as
+  `globalThis.eval` and `globalThis['eval']` are left alone. In scripts, this
+  precaution also applies when the global object is passed around or accessed
+  through an unknown key.
+
+Files with no eligible helpers are returned unchanged. Changed files are
+formatted with Prettier.
 
 Analysis covers one file at a time. Review shared globals and run your project's
 type checks and tests before replacing source files.
