@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { extractFunctions } from './extractFunctions';
 import { extractAndFormat } from './extractor';
+import { functionKinds, validateKinds, FunctionKind } from './functionKinds';
 
 export * from './extractor';
 export { extractFunctions };
@@ -13,6 +14,8 @@ const help = `Usage: funkout <file> [options]
 List function snippets from JavaScript, TypeScript, JSX or TSX source.
 
   --refactor            Print the complete file with independent helpers lifted
+  --kinds <list>        Include any of these comma-separated function kinds
+  --exclude-kinds <list> Skip these kinds even when included
   -o, --output <file>   Write to a separate file instead of stdout
   --json                Print the snippet list as a JSON array
   --format              Format snippets with Prettier
@@ -20,7 +23,17 @@ List function snippets from JavaScript, TypeScript, JSX or TSX source.
   --no-dedupe           Also include bodies before nested declarations are removed
   --sample              Refactor a path under samples/ into generated/
   -v, --version         Show version
-  -h, --help            Show help`;
+  -h, --help            Show help
+
+Kinds: ${functionKinds.join(', ')}
+Refactoring always checks whether a selected helper is safe to move.`;
+
+function parseKinds(values?: string[]): readonly FunctionKind[] | undefined {
+  if (!values) return;
+  const kinds = values.flatMap((value) => value.split(',').map((kind) => kind.trim()));
+  validateKinds(kinds);
+  return kinds;
+}
 
 function writeOutput(input: string, output: string, text: string) {
   // Check the destination and its parents before creating any directories.
@@ -51,6 +64,8 @@ async function runCLI() {
       version: { type: 'boolean', short: 'v' },
       output: { type: 'string', short: 'o' },
       refactor: { type: 'boolean' },
+      kinds: { type: 'string', multiple: true },
+      'exclude-kinds': { type: 'string', multiple: true },
       sample: { type: 'boolean' },
       format: { type: 'boolean' },
       parser: { type: 'string' },
@@ -74,14 +89,19 @@ async function runCLI() {
       throw new Error("Use a relative path inside samples/ without '..'.");
     }
   }
+  const selection = {
+    kinds: parseKinds(values.kinds),
+    excludeKinds: parseKinds(values['exclude-kinds']),
+  };
   const input = values.sample ? path.join('samples', file) : file;
   const output = values.sample ? path.join('generated', file) : values.output;
   const code = readFileSync(input, 'utf8');
   let result: string;
   if (refactor) {
-    result = await extractFunctions(code, input);
+    result = await extractFunctions(code, input, selection);
   } else {
     const list = await extractAndFormat(code, {
+      ...selection,
       fileName: input,
       format: values.format,
       prettierParser: values.parser,

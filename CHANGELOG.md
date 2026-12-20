@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## Unreleased
 
+## [1.0.1] - 2026-12-20
+
+- Migrated the library, CLI and release tests to TypeScript and Jest. Type checks now include the tests.
+- Added `--kinds` and `--exclude-kinds` to the CLI and matching library options for filtering snippets and whole-file refactors.
+- Added support for standalone anonymous snippets, wrapped function initializers and independent nested anonymous calls. One-line functions can be selected separately.
+- Preserved resource lifetimes, escaped directives and dynamic access through constructors and computed caller keys.
+- Fixed the release workflow so merging a pull request from `develop` into `master` publishes a stable archive and advances `develop` to the next patch snapshot.
+
+## [1.0.0] - 2026-12-20
+
 - Added whole-file refactoring through `funkout --refactor` and `extractFunctions`.
 - Added checks for closures, name collisions, circular imports, type dependencies and linked output paths.
 - Preserved iterator prototype identity for generators and skipped refactoring when indirect `eval` could observe lifted bindings.
