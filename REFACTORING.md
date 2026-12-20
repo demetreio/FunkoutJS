@@ -56,11 +56,17 @@ to arrows or function expressions directly inside function bodies. Helpers can
 call one another, including recursively. Passing dependencies as parameters,
 as in `round` above, makes helpers easier to extract and test.
 
-The analysis is conservative. Helpers that capture an outer local or type,
-conflict with another name, escape as callbacks, or depend on context such as
-`this`, `arguments` or JSX stay in place. A file with `eval` or `with` is left
-alone. Files with no eligible helpers are returned unchanged. Changed files
-are formatted with Prettier.
+The analysis is conservative. Helpers that capture an outer local or type
+(including JSDoc types), conflict with another name, escape as callbacks, or
+depend on context such as `this`, `arguments` or JSX stay in place. A file with
+`eval` or `with` is left alone. Files with no eligible helpers are returned
+unchanged. Changed files are formatted with Prettier.
+
+In scripts, accesses such as `globalThis.round` can conflict with a top-level
+function declaration. An unknown global property key keeps function declarations
+local. In modules with runtime imports or re-exports, called `const` helpers
+stay local because a circular import could invoke their caller before the
+module initializes.
 
 Analysis covers one file. Check for shared globals in scripts and run your
 project's type checks and tests before using the output. Relative imports

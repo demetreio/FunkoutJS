@@ -1,4 +1,10 @@
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { extractFunctions } from "./extractFunctions";
 
@@ -20,6 +26,16 @@ async function main() {
     const info = lstatSync(entry, { throwIfNoEntry: false });
     if (info?.isSymbolicLink() || (info?.isFile() && info.nlink > 1)) {
       throw new Error(`Refusing to write through a link: ${entry}`);
+    }
+  }
+  // The link can also be on the input side, including a parent directory.
+  const destination = statSync(output, { bigint: true, throwIfNoEntry: false });
+  if (destination) {
+    const source = statSync(input, { bigint: true });
+    if (source.dev === destination.dev && source.ino === destination.ino) {
+      throw new Error(
+        "Refusing to overwrite the input: both paths point to the same file.",
+      );
     }
   }
   mkdirSync(path.dirname(output), { recursive: true });

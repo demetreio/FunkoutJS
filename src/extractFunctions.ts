@@ -66,6 +66,33 @@ function isDirectCall(id: ts.Identifier) {
   return ts.isCallExpression(id.parent) && id.parent.expression === id;
 }
 
+function importsAtRuntime(statement: ts.Statement): boolean {
+  if (ts.isImportDeclaration(statement))
+    return !statement.importClause?.isTypeOnly;
+  if (ts.isImportEqualsDeclaration(statement)) return !statement.isTypeOnly;
+  return (
+    ts.isExportDeclaration(statement) &&
+    !!statement.moduleSpecifier &&
+    !statement.isTypeOnly
+  );
+}
+
+const globalObjects = new Set(["globalThis", "window", "self", "global"]);
+
+function accessedProperty(node: ts.Node): string | undefined {
+  const access = node.parent;
+  if (ts.isPropertyAccessExpression(access) && access.expression === node) {
+    return access.name.text;
+  }
+  if (
+    ts.isElementAccessExpression(access) &&
+    access.expression === node &&
+    ts.isStringLiteralLike(access.argumentExpression)
+  ) {
+    return access.argumentExpression.text;
+  }
+}
+
 // These bindings may already exist in a script or the CommonJS wrapper.
 const reserved = new Set([
   "undefined",
@@ -118,6 +145,7 @@ function dependenciesOf(
       ts.isJsxOpeningLikeElement(child) ||
       ts.isJsxOpeningFragment(child) ||
       child.kind === ts.SyntaxKind.ThisKeyword ||
+      ts.isThisTypeNode(child) ||
       child.kind === ts.SyntaxKind.SuperKeyword ||
       ts.isPrivateIdentifier(child) ||
       ts.isMetaProperty(child)
@@ -142,6 +170,13 @@ function dependenciesOf(
         required.add(ref);
       }
     }
+    // forEachChild skips JSDoc. Only visit comments owned by this node,
+    // since the compiler also returns inherited tags for parameters.
+    if (source.flags & ts.NodeFlags.JavaScriptFile) {
+      for (const doc of ts.getJSDocCommentsAndTags(child)) {
+        if (doc.parent === child && needsContext(doc)) return true;
+      }
+    }
     return ts.forEachChild(child, needsContext) ?? false;
   }
   return needsContext(node) ? undefined : required;
@@ -150,15 +185,35 @@ function dependenciesOf(
 function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
   const names = new Map<string, ts.Identifier[]>();
   const candidates = new Map<Helper, ts.Identifier>();
-  const strict = ts.isExternalModule(source) || hasUseStrict(source);
+  const isModule = ts.isExternalModule(source);
+  const strict = isModule || hasUseStrict(source);
+  const canHaveImportCycle = source.statements.some(importsAtRuntime);
+  const globalProperties = new Set<string>();
+  let unknownGlobalProperty = false;
   let dynamicScope = false;
 
   function collect(node: ts.Node) {
     if (ts.isWithStatement(node)) dynamicScope = true;
-    if (ts.isIdentifier(node) && !isPropertyName(node)) {
+    const isName = ts.isIdentifier(node) && !isPropertyName(node);
+    if (isName) {
       if (node.text === "eval") dynamicScope = true;
       if (!names.has(node.text)) names.set(node.text, []);
       names.get(node.text)!.push(node);
+    }
+    // In a script a top-level function is also a global object property.
+    // Unknown keys or escaped globals prevent lifting declarations, but
+    // don't affect lexical const bindings. Ignore locally shadowed globals.
+    if (
+      !isModule &&
+      (node.kind === ts.SyntaxKind.ThisKeyword ||
+        (isName &&
+          globalObjects.has(node.text) &&
+          !checker.resolveName(node.text, node, ts.SymbolFlags.Value, true)))
+    ) {
+      const key = accessedProperty(node);
+      if (key === undefined || globalObjects.has(key))
+        unknownGlobalProperty = true;
+      else globalProperties.add(key);
     }
     if (ts.isFunctionDeclaration(node) || ts.isVariableStatement(node)) {
       const name = helperName(node);
@@ -186,9 +241,18 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
     { helper: Helper; required: Set<ts.Symbol> }
   >();
   for (const [node, name] of candidates) {
-    const symbol = checker.getSymbolAtLocation(name);
-    if (!symbol || !canMove(node, name, symbol, names.get(name.text)!, checker))
+    if (
+      ts.isFunctionDeclaration(node) &&
+      (unknownGlobalProperty || globalProperties.has(name.text))
+    )
       continue;
+    const uses = names.get(name.text)!;
+    // A circular import can call an exported function before any module
+    // initializer runs. Only an unreferenced const is safe in that case.
+    if (canHaveImportCycle && ts.isVariableStatement(node) && uses.length > 1)
+      continue;
+    const symbol = checker.getSymbolAtLocation(name);
+    if (!symbol || !canMove(node, name, symbol, uses, checker)) continue;
     const required = dependenciesOf(node, checker);
     if (required) movable.set(symbol, { helper: node, required });
   }

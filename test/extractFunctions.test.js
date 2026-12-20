@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
@@ -80,6 +82,43 @@ test("distinguishes property names from bindings and preserves file pragmas", as
   assert.ok(output.startsWith("// @ts-check"));
 });
 
+test("script helpers cannot overwrite or be overwritten by global properties", async () => {
+  for (const property of [
+    "globalThis.helper",
+    "globalThis['helper']",
+    "this.helper",
+  ]) {
+    const output = await checkBehavior(
+      `
+        ${property} = () => 9;
+        function outer() {
+          function helper() { return 1; }
+          function independent() { return 2; }
+          return helper() + independent();
+        }
+      `,
+      "outer()",
+    );
+    assert.deepEqual(topLevel(output), ["outer", "independent"]);
+  }
+  const dynamic = `
+    globalThis["hel" + "per"] = () => 9;
+    function outer() { function helper() { return 1; } return helper(); }
+  `;
+  await checkBehavior(dynamic, "outer()");
+});
+
+test("a local variable named self does not block unrelated helpers", async () => {
+  const output = await checkBehavior(
+    `function outer(self) {
+       function helper() { return 1; }
+       return self.helper + helper();
+     }`,
+    "outer({ helper: 2 })",
+  );
+  assert.deepEqual(topLevel(output), ["outer", "helper"]);
+});
+
 test("keeps local reads, writes, shorthand references and their callers together", async () => {
   const output = await checkBehavior(
     `
@@ -150,6 +189,40 @@ test("handles arrows, function expressions and calls before the outer declaratio
   assert.ok(output.startsWith('"use strict"'));
 });
 
+test("a cyclic import can call an exported function before module evaluation", async (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "funkout-cycle-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const code = `
+    import "./caller.mjs";
+    export function run() {
+      const helper = () => 42;
+      return helper();
+    }
+  `;
+  writeFileSync(
+    path.join(cwd, "caller.mjs"),
+    'import { run } from "./entry.mjs"; console.log(run());',
+  );
+  for (const source of [code, await extractFunctions(code, "entry.mjs")]) {
+    writeFileSync(path.join(cwd, "entry.mjs"), source);
+    const result = spawnSync(process.execPath, ["entry.mjs"], {
+      cwd,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "42");
+  }
+});
+
+test("runtime re-exports can form cycles, but type-only imports cannot", async () => {
+  const run =
+    "export function run() { const helper = () => 1; return helper(); }";
+  const reexport = 'export * from "./caller"; ' + run;
+  assert.equal(await extractFunctions(reexport), reexport);
+  const types = 'import type { Foo } from "./types"; ' + run;
+  assert.deepEqual(topLevel(await extractFunctions(types)), ["helper", "run"]);
+});
+
 test("leaves context-dependent helpers, block declarations and early const calls in place", async () => {
   for (const code of [
     "function f() { const get = () => this.x; return get(); }",
@@ -176,6 +249,65 @@ test("does not move helpers that depend on local types or split overloads", asyn
       return [get(value), parse(2)];
     }`;
   assert.equal(await extractFunctions(code), code);
+});
+
+function checkTypes(code, file) {
+  const options = {
+    allowJs: true,
+    checkJs: true,
+    strict: true,
+    noLib: true,
+    types: [],
+  };
+  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+  const program = ts.createProgram([file], options, {
+    ...ts.createCompilerHost(options),
+    getSourceFile: (name) => (name === file ? source : undefined),
+  });
+  assert.deepEqual(
+    program.getSemanticDiagnostics(source).map((d) => d.messageText),
+    [],
+  );
+}
+
+test("polymorphic this types stay inside their class", async () => {
+  const code = `
+    export class C {
+      m() {
+        const helper = (): this | null => null;
+        return helper();
+      }
+    }
+  `;
+  checkTypes(code, "case.ts");
+  const output = await extractFunctions(code, "case.ts");
+  checkTypes(output, "case.ts");
+  assert.equal(output, code);
+});
+
+test("JSDoc types can capture an outer template even inside a helper body", async () => {
+  const code = `// @ts-check
+    /**
+     * @template T
+     * @param {T} value
+     */
+    function outer(value) {
+      /** @param {T} x */
+      function identity(x) { return x; }
+      function empty() {
+        /** @type {T | null} */
+        const result = null;
+        return result;
+      }
+      /** @param {number} x */
+      function independent(x) { return x * 2; }
+      return [identity(value), empty(), independent(2)];
+    }
+  `;
+  checkTypes(code, "case.js");
+  const output = await extractFunctions(code, "case.js");
+  checkTypes(output, "case.js");
+  assert.deepEqual(topLevel(output, "case.js"), ["outer", "independent"]);
 });
 
 test("preserves JSX factories and finds helpers inside inline callbacks", async () => {

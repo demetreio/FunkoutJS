@@ -13,10 +13,14 @@ function fixture(t) {
   return {
     cwd,
     run: (...args) =>
-      spawnSync(process.execPath, [require.resolve("../dist/refactor.js"), ...args], {
-        cwd,
-        encoding: "utf8",
-      }),
+      spawnSync(
+        process.execPath,
+        [require.resolve("../dist/refactor.js"), ...args],
+        {
+          cwd,
+          encoding: "utf8",
+        },
+      ),
   };
 }
 
@@ -35,6 +39,9 @@ test("the CLI creates nested output directories and leaves its input alone", (t)
   const generated = fs.readFileSync(output, "utf8");
   assert.match(generated, /^function double/m);
   assert.equal(runInNewContext(generated + "\nf(3)"), 6);
+  fs.writeFileSync(output, "stale output");
+  assert.equal(run(file).status, 0);
+  assert.equal(fs.readFileSync(output, "utf8"), generated);
 });
 
 test("invalid inputs fail without replacing an earlier result", (t) => {
@@ -80,6 +87,34 @@ test("the CLI refuses a generated file linked back to its source", (t) => {
   const result = run("source.js");
   assert.equal(result.status, 1);
   assert.match(result.stderr, /link/);
+  assert.equal(fs.readFileSync(input, "utf8"), code);
+});
+
+test("the CLI refuses an input link that resolves to the regular output file", (t) => {
+  const { cwd, run } = fixture(t);
+  const file = path.join("sub", "source.js");
+  const input = path.join(cwd, "samples", file);
+  const output = path.join(cwd, "generated", file);
+  const code = "function f() { function g() {} g(); }";
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(output, code);
+  try {
+    // Directory junctions don't require the Windows file symlink privilege.
+    if (process.platform === "win32") {
+      fs.symlinkSync(path.dirname(output), path.dirname(input), "junction");
+    } else {
+      fs.mkdirSync(path.dirname(input));
+      fs.symlinkSync(output, input);
+    }
+  } catch (error) {
+    if (["EPERM", "ENOTSUP", "ENOSYS"].includes(error.code)) {
+      return t.skip("This filesystem does not permit symbolic links");
+    }
+    throw error;
+  }
+  const result = run(file);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /same file/);
   assert.equal(fs.readFileSync(input, "utf8"), code);
 });
 
