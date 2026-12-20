@@ -28,12 +28,27 @@
     "build": "npm run clean && tsc",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "dev": "tsc --watch",
-    "test": "npm run build && node --test \"test/*.test.js\"",
-    "test:watch": "node --test --watch \"test/*.test.js\"",
+    "test": "npm run build && node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
+    "test:watch": "npm test -- --watchAll",
     "funkoutjs": "npm run build && node dist/index.js --sample",
     "format": "prettier --write src test samples",
-    "lint:types": "tsc --noEmit",
+    "lint:types": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
     "prepare": "npm run build"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "injectGlobals": false,
+    "testMatch": [
+      "<rootDir>/test/**/*.test.ts"
+    ],
+    "transform": {
+      "^.+\\.ts$": [
+        "ts-jest",
+        {
+          "tsconfig": "<rootDir>/test/tsconfig.json"
+        }
+      ]
+    }
   },
   "keywords": [
     "functions",
@@ -54,8 +69,17 @@
   },
   "sideEffects": false,
   "devDependencies": {
+    "@jest/globals": "^30.5.2",
     "@types/node": "^24.19.5",
-    "preact": "^10.20.1"
+    "jest": "^30.5.2",
+    "preact": "^10.20.1",
+    "ts-jest": "^29.4.15"
+  },
+  "overrides": {
+    "glob@>=9 <14.0.6": "^14.0.6",
+    "test-exclude": {
+      "minimatch": "^11.0.8"
+    }
   },
   "dependencies": {
     "prettier": "^3.2.5",

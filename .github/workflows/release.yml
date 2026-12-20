@@ -23,9 +23,9 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
-      - run: npm test
-      - name: Simulate a develop merge and release in a local repository
-        run: bash test/release.sh
+      - run: npm run lint:types
+      - name: Run Jest including the local release simulation
+        run: npm test
       - name: Install the archive in an empty project
         run: |
           archive=$(npm pack --ignore-scripts --silent)

@@ -7,10 +7,10 @@ Use the command line to preview a refactor or call the library from your own too
 
 Use Node.js 20 or newer. Install the package archive from a
 [GitHub release](https://github.com/demetreio/FunkoutJS/releases) or a local build.
-For example, with the development archive in your project directory, run
+For example, with the 1.0.1 release archive in your project directory, run
 
 ```sh
-npm install --save-dev ./funkoutjs-1.0.1-SNAPSHOT.tgz
+npm install --save-dev ./funkoutjs-1.0.1.tgz
 npx funkout --help
 ```
 
@@ -61,12 +61,51 @@ and replaces an existing output file. It refuses to overwrite the input or
 write through linked paths. Relative imports keep their original paths, so
 write beside the input if you plan to run the result.
 
+## Choose which functions to extract
+
+Use `--kinds` to include functions matching **any** listed kind. Use
+`--exclude-kinds` to skip matches, even if they were included. Both options
+accept comma-separated names and can be repeated. Omitting both considers
+all functions. The same filters work for snippets and whole-file refactoring.
+
+```sh
+# Move only independent arrows and function expressions, skipping async functions.
+npx funkout app.js --refactor --kinds arrow,expression --exclude-kinds async
+
+# Leave short helpers inline.
+npx funkout app.ts --refactor --exclude-kinds one-line
+
+# Inspect anonymous functions, including callbacks.
+npx funkout app.js --json --kinds anonymous
+```
+
+| Kind                         | What it matches                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `declaration`                | Function declarations such as `function add() {}`                                   |
+| `expression`                 | Named or anonymous `function` expressions                                           |
+| `arrow`                      | Arrow functions with an expression or block body                                    |
+| `anonymous`                  | Arrows and functions without an explicit name, including `const f = function () {}` |
+| `one-line`                   | A function that starts and ends on the same line in the original source             |
+| `async`, `generator`         | Functions with the corresponding modifier                                           |
+| `callback`                   | Inline functions passed as arguments to calls or constructors                       |
+| `iife`                       | Immediately invoked function expressions, including arrows                          |
+| `method`, `getter`, `setter` | Object and class methods or accessors                                               |
+
+Filters preserve the [safety checks](#what-stays-local). For example, a
+one-line `const twice = n => n * 2` inside a function can move when called
+directly. A one-line `const scale = n => n * factor` capturing a parameter
+of its enclosing function stays local. A helper that needs an excluded local
+function also stays local.
+
 ## Inspect functions
 
 Without `--refactor`, FunkoutJS lists function snippets in source order. The
 list includes declarations, arrows, function expressions, methods, accessors
 and callbacks. Use these snippets for analysis. They can still depend on
 surrounding variables, and generated names can repeat.
+Snippet mode also accepts a standalone expression such as
+`function (x) { return x * 2; }` and gives it a name. Whole-file refactoring
+requires valid source code.
 
 ```sh
 npx funkout names.ts
@@ -76,6 +115,8 @@ npx funkout names.ts --json --format -o functions.json
 | Option                          | Effect                                                                           |
 | ------------------------------- | -------------------------------------------------------------------------------- |
 | `--refactor`                    | Return the complete file with eligible helpers moved.                            |
+| `--kinds <list>`                | Include functions matching any listed kind.                                      |
+| `--exclude-kinds <list>`        | Skip functions matching any listed kind.                                         |
 | `-o, --output <path>`           | Write either mode's output to a file.                                            |
 | `--json`                        | Return a JSON array of snippet strings.                                          |
 | `--format`                      | Format snippets with Prettier.                                                   |
@@ -93,6 +134,12 @@ import { extractFunctions, extractFunctionsFromCode } from 'funkoutjs';
 const code = await readFile('names.ts', 'utf8');
 const refactored = await extractFunctions(code, 'names.ts');
 const snippets = extractFunctionsFromCode(code, { fileName: 'names.ts' });
+
+const selected = await extractFunctions(code, {
+  fileName: 'names.ts',
+  kinds: ['declaration', 'arrow'],
+  excludeKinds: ['async'],
+});
 ```
 
 CommonJS callers can use `require('funkoutjs')`. TypeScript declarations are
@@ -100,17 +147,27 @@ included. Pass a filename to select the syntax, especially for JSX or TSX.
 The default is `input.ts`. The library reads the supplied string and never
 executes the input.
 
-- `extractFunctions(code, fileName?)` returns a promise for the complete file.
+- `extractFunctions(code, options?)` returns a promise for the complete file. It also accepts `extractFunctions(code, fileName, selection?)`.
 - `extractFunctionsFromCode(code, options?)` returns a string array. Options include `fileName` and `dedupe` (default `true`).
 - `extractFunctionsFromSourceFile(source, options?)` accepts TypeScript and ts-morph source files.
 - `extractAndFormat(code, options?)` returns a promise for the snippet list. Set `format: true` to format it and optionally set `prettierParser`.
 - `formatFunctions(list, parser?)` formats an existing snippet list asynchronously.
 
+All extraction APIs accept `kinds` and `excludeKinds` arrays. An empty
+`kinds` array selects nothing. TypeScript users can import `FunctionKind`
+and `FunctionSelection` for reusable configurations.
+
 ## What stays local
 
 The refactor considers named function declarations and single `const` bindings
 to arrows or function expressions directly inside function bodies. Helpers
-can move together, including mutually recursive functions.
+can move together, including mutually recursive functions. Parentheses and
+TypeScript assertions around an initializer are supported.
+
+An independent nested anonymous function called immediately can move to a
+new file-scope `const` such as `anonymousHelper1`. Its arguments are still
+evaluated at the original call site. In TypeScript and `@ts-check` files,
+calls that rely on inferred parameter or contextual return types stay local.
 
 - Closures over local state or types, including JSDoc types, stay in place.
   So do conflicting names, functions passed as values and helpers that depend
@@ -123,11 +180,14 @@ can move together, including mutually recursive functions.
   local to avoid initialization errors in circular imports.
 - Generators and async generators stay local so separate calls to the
   enclosing function keep their own iterator prototypes.
+- Inline callbacks, returned function values, methods and accessors are
+  available as snippets. The refactor can move eligible helpers inside them
+  while preserving the original function objects.
 - Files with `with`, direct `eval` references or property accesses such as
   `globalThis.eval` are left alone. Scripts also stay unchanged if they
-  reference `Function`, pass the global object around or access it through
-  an unknown key. In non-strict scripts, reading `.caller` can expose the
-  identity of a helper, so it also prevents lifting.
+  reference `Function`, read `.constructor`, pass the global object around
+  or use a computed property whose key is unknown. In non-strict scripts,
+  reading `.caller` can expose the identity of a helper, so it also prevents lifting.
 
 Files with no eligible helpers are returned unchanged. Changed files are
 formatted with Prettier.

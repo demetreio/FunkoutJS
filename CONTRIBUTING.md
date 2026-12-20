@@ -2,7 +2,8 @@
 
 ## Local development
 
-Use Node.js 24 and npm. From the project root, run
+Use Node.js 24, npm and Git. The release integration test uses Bash, which
+comes with Git for Windows. From the project root, run
 
 ```sh
 npm ci
@@ -12,20 +13,35 @@ node dist/index.js samples/sample.tsx --json
 ```
 
 `npm run funkoutjs -- simple_sample.ts` writes the refactored example to
-`generated/simple_sample.ts`. For watch mode, run `npm run dev` and
-`npm run test:watch` in separate terminals.
+`generated/simple_sample.ts`.
+
+## Testing
+
+`npm test` builds the CLI and runs the TypeScript suites with Jest and
+`ts-jest`. The npm scripts enable Node's VM modules so Prettier can load
+its modules inside Jest. Node may print an experimental feature warning.
+
+```sh
+npm test -- test/extractFunctions.test.ts
+npm test -- -t "cyclic import"
+npm run test:watch
+```
+
+In watch mode, run `npm run dev` in another terminal to keep the compiled
+CLI up to date. The library tests import TypeScript directly from `src/`.
 
 ## Before opening a pull request
 
-- Add a regression test under `test/` with Node's built-in test runner.
+- Add a Jest regression test in `test/*.test.ts`.
   For refactors, compare behavior before and after the change.
 - Run `npm test` and `npm run lint:types`. Run `npm pack --dry-run` to
   inspect the files that users will receive.
 - Document user-facing changes in the README and changelog.
 
-Pull requests run the tests and install the packed archive in an empty project
-to check the CLI and library entry points. They also run `bash test/release.sh`,
-which simulates a merge and release against a temporary local Git remote.
+Pull requests type-check the source and tests, run Jest and install the
+packed archive in an empty project to check the CLI and library entry points.
+`test/release.test.ts` runs the real release script against a temporary
+local Git remote with an offline npm fixture.
 
 ## Release process
 

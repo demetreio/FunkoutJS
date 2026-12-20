@@ -1,10 +1,17 @@
 import prettier from 'prettier';
 import ts from 'typescript';
 import { parseSource } from './extractFunctions';
+import {
+  Callable,
+  FunctionOptions,
+  isCallable,
+  outerExpression,
+  selectFunctions,
+} from './functionKinds';
 
-export interface ExtractOptions {
-  /** Select the input syntax. Pass a .tsx or .jsx filename for JSX. */
-  fileName?: string;
+export type { FunctionKind, FunctionOptions, FunctionSelection } from './functionKinds';
+
+export interface ExtractOptions extends FunctionOptions {
   /** Set to false to also include the original body when nested declarations are removed. */
   dedupe?: boolean;
   /** Format snippets returned by extractAndFormat. */
@@ -14,27 +21,10 @@ export interface ExtractOptions {
   includeWrapperReturns?: boolean;
 }
 
-type Callable =
-  | ts.FunctionDeclaration
-  | ts.FunctionExpression
-  | ts.ArrowFunction
-  | ts.MethodDeclaration
-  | ts.GetAccessorDeclaration
-  | ts.SetAccessorDeclaration;
-
-function isCallable(node: ts.Node): node is Callable {
-  return (
-    ts.isFunctionDeclaration(node) ||
-    ts.isFunctionExpression(node) ||
-    ts.isArrowFunction(node) ||
-    ts.isMethodDeclaration(node) ||
-    ts.isGetAccessorDeclaration(node) ||
-    ts.isSetAccessorDeclaration(node)
-  );
-}
-
 function snippetName(fn: Callable): string {
-  const parent = fn.parent;
+  const expression =
+    ts.isFunctionExpression(fn) || ts.isArrowFunction(fn) ? outerExpression(fn) : undefined;
+  const parent = (expression ?? fn).parent;
   const property = ts.isPropertyAssignment(parent) || ts.isPropertyDeclaration(parent);
   const name = ts.isVariableDeclaration(parent)
     ? parent.name
@@ -50,14 +40,14 @@ function snippetName(fn: Callable): string {
     }
     return name.text;
   }
-  if (ts.isCallExpression(parent) && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
+  if (expression && (ts.isCallExpression(parent) || ts.isNewExpression(parent))) {
     const callee = parent.expression;
     const base = ts.isIdentifier(callee)
       ? callee.text
       : ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.name)
         ? callee.name.text
         : 'callee';
-    const index = parent.arguments.indexOf(fn);
+    const index = parent.arguments?.indexOf(expression) ?? -1;
     if (index >= 0) return `${base}_arg${index}`;
   }
   if (ts.isArrowFunction(fn)) return 'anonymousArrow';
@@ -67,19 +57,26 @@ function snippetName(fn: Callable): string {
 
 /** Return function snippets in source order. These may still refer to enclosing bindings. */
 export function extractFunctionsFromCode(code: string, options: ExtractOptions = {}): string[] {
-  const { source } = parseSource(code, options.fileName);
+  const selected = selectFunctions(options);
+  // A pasted anonymous function needs expression context to parse on its own.
+  const input = /^\s*(?:async[ \t]+)?function\s*\*?\s*[(<]/.test(code)
+    ? `(${code.trimEnd().replace(/;$/, '')}\n)`
+    : code;
+  const { source } = parseSource(input, options.fileName);
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   const snippets: string[] = [];
 
   function visit(node: ts.Node) {
-    if (isCallable(node) && node.body) {
+    if (isCallable(node) && node.body && selected(node)) {
       const body = ts.isBlock(node.body)
         ? node.body
         : ts.factory.createBlock([ts.factory.createReturnStatement(node.body)], true);
 
       // Remove only standalone declarations. Removing an inline callback or
       // an initializer would leave a hole in the enclosing expression.
-      const statements = body.statements.filter((stmt) => !ts.isFunctionDeclaration(stmt));
+      const statements = body.statements.filter(
+        (stmt) => !ts.isFunctionDeclaration(stmt) || !selected(stmt),
+      );
       const print = (block: ts.Block) => {
         const declaration = ts.factory.createFunctionDeclaration(
           ts.getModifiers(node)?.filter((mod) => mod.kind === ts.SyntaxKind.AsyncKeyword),

@@ -1,30 +1,52 @@
-const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
-const { tmpdir } = require('node:os');
-const path = require('node:path');
-const { test } = require('node:test');
-const { runInNewContext } = require('node:vm');
-const ts = require('typescript');
-const { extractFunctions } = require('..');
+import { expect, test } from '@jest/globals';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { runInNewContext } from 'node:vm';
+import preact from 'preact/compat';
+import ts from 'typescript';
+import { extractFunctions, type FunctionSelection } from '../src';
+import { tempDir } from './tempDir';
 
-function topLevel(code, file = 'input.ts') {
+function bindingNames(name: ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((element) =>
+    ts.isBindingElement(element) ? bindingNames(element.name) : [],
+  );
+}
+
+function topLevel(code: string, file = 'input.ts') {
   const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest);
   return source.statements.flatMap((stmt) => {
-    if (ts.isFunctionDeclaration(stmt)) return [stmt.name.text];
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) return [stmt.name.text];
     if (ts.isVariableStatement(stmt)) {
-      return stmt.declarationList.declarations.map((d) => d.name.text);
+      return stmt.declarationList.declarations.flatMap((d) => bindingNames(d.name));
     }
     return [];
   });
 }
 
-async function checkBehavior(code, expression) {
-  const output = await extractFunctions(code, 'input.js');
-  const evaluate = (source) => runInNewContext(`${source}\n;${expression}`);
-  assert.deepEqual(evaluate(output), evaluate(code));
+async function checkBehavior(code: string, expression: string, selection?: FunctionSelection) {
+  const output = await extractFunctions(code, 'input.js', selection);
+  const [before, after] = [code, output].map((source) =>
+    runInNewContext(`${source}\n;${expression}`),
+  );
+  expect(after).toStrictEqual(before);
   return output;
 }
+
+test('tracks destructured bindings and helpers lifted from anonymous default exports', async () => {
+  const code = `
+    const { size: count, items: [first, , ...rest] } = { size: 2, items: [3, 4, 5] };
+    export default function () {
+      function add(a: number, b: number) { return a + b; }
+      return add(count, first) + rest.length;
+    }
+  `;
+  expect(topLevel(code)).toStrictEqual(['count', 'first', 'rest']);
+  const output = await extractFunctions(code);
+  expect(topLevel(output)).toStrictEqual(['count', 'first', 'rest', 'add']);
+});
 
 test('lifts deep helpers once in source order without moving top-level code', async () => {
   const code = `
@@ -41,9 +63,9 @@ test('lifts deep helpers once in source order without moving top-level code', as
     calls.push(outer(5));
   `;
   const output = await checkBehavior(code, "calls.join(',')");
-  assert.deepEqual(topLevel(output), ['calls', 'outer', 'first', 'twice', 'last']);
-  assert.equal((output.match(/function twice/g) || []).length, 1);
-  assert.equal(await extractFunctions(output, 'input.js'), output);
+  expect(topLevel(output)).toStrictEqual(['calls', 'outer', 'first', 'twice', 'last']);
+  expect(output.match(/function twice/g) || []).toHaveLength(1);
+  expect(await extractFunctions(output, 'input.js')).toBe(output);
 });
 
 test('lifts mutually recursive siblings and retains file-scope dependencies', async () => {
@@ -58,7 +80,7 @@ test('lifts mutually recursive siblings and retains file-scope dependencies', as
   `,
     'parity(4) && !parity(3)',
   );
-  assert.deepEqual(topLevel(output), ['zero', 'parity', 'even', 'odd']);
+  expect(topLevel(output)).toStrictEqual(['zero', 'parity', 'even', 'odd']);
 });
 
 test('distinguishes property names from bindings and preserves file pragmas', async () => {
@@ -72,8 +94,8 @@ test('distinguishes property names from bindings and preserves file pragmas', as
   `,
     'run()',
   );
-  assert.deepEqual(topLevel(output), ['size', 'config', 'run']);
-  assert.ok(output.startsWith('// @ts-check'));
+  expect(topLevel(output)).toStrictEqual(['size', 'config', 'run']);
+  expect(output.startsWith('// @ts-check')).toBeTruthy();
 });
 
 test('script helpers cannot overwrite or be overwritten by global properties', async () => {
@@ -89,7 +111,7 @@ test('script helpers cannot overwrite or be overwritten by global properties', a
       `,
       'outer()',
     );
-    assert.deepEqual(topLevel(output), ['outer', 'independent']);
+    expect(topLevel(output)).toStrictEqual(['outer', 'independent']);
   }
   const dynamic = `
     globalThis["hel" + "per"] = () => 9;
@@ -106,7 +128,7 @@ test('a local variable named self does not block unrelated helpers', async () =>
      }`,
     'outer({ helper: 2 })',
   );
-  assert.deepEqual(topLevel(output), ['outer', 'helper']);
+  expect(topLevel(output)).toStrictEqual(['outer', 'helper']);
 });
 
 test('indirect eval cannot see new global bindings after refactoring', async () => {
@@ -124,7 +146,7 @@ test('indirect eval cannot see new global bindings after refactoring', async () 
       }
     `;
     const output = await checkBehavior(code, 'outer()');
-    assert.equal(output, code);
+    expect(output).toBe(code);
   }
 });
 
@@ -138,7 +160,7 @@ test('an eval reference saved for later also prevents lifting', async () => {
       ${binding}
       function outer() { const helper = () => 1; return inspect("typeof helper"); }
     `;
-    assert.equal(await checkBehavior(code, 'outer()'), code);
+    expect(await checkBehavior(code, 'outer()')).toBe(code);
   }
 });
 
@@ -146,7 +168,10 @@ test('sloppy caller access preserves the helper identity of each invocation', as
   for (const body of [
     'return inspect.caller;',
     "return inspect['caller'];",
+    "return inspect['cal' + 'ler'];",
     'const { caller: calledBy } = inspect; return calledBy;',
+    "const { ['cal' + 'ler']: calledBy } = inspect; return calledBy;",
+    "let calledBy; ({ ['cal' + 'ler']: calledBy } = inspect); return calledBy;",
   ]) {
     const code = `
       function inspect() { ${body} }
@@ -155,8 +180,17 @@ test('sloppy caller access preserves the helper identity of each invocation', as
         return helper();
       }
     `;
-    assert.equal(await checkBehavior(code, 'outer() === outer()'), code);
+    expect(await checkBehavior(code, 'outer() === outer()')).toBe(code);
   }
+});
+
+test('escaped strict directives leave the script in sloppy mode', async () => {
+  const code = String.raw`
+    'use\x20strict';
+    function inspect() { return inspect.caller; }
+    function outer() { const helper = function () { return inspect(); }; return helper(); }
+  `;
+  expect(await checkBehavior(code, 'outer() === outer()', { kinds: ['anonymous'] })).toBe(code);
 });
 
 test('the Function constructor cannot observe new script globals', async () => {
@@ -165,6 +199,8 @@ test('the Function constructor cannot observe new script globals', async () => {
     'new Function',
     'globalThis.Function',
     "globalThis['Function']",
+    '(() => {}).constructor',
+    "(function () {})['constructor']",
   ]) {
     const code = `
       'use strict';
@@ -174,13 +210,13 @@ test('the Function constructor cannot observe new script globals', async () => {
         return ${access}('return typeof helper + ":" + typeof local')();
       }
     `;
-    assert.equal(await checkBehavior(code, 'outer()'), code);
+    expect(await checkBehavior(code, 'outer()')).toBe(code);
   }
   const saved = `
     const inspect = Function;
     function outer() { const helper = () => 1; return inspect('return typeof helper')(); }
   `;
-  assert.equal(await checkBehavior(saved, 'outer()'), saved);
+  expect(await checkBehavior(saved, 'outer()')).toBe(saved);
 });
 
 test('strict caller access and module references to Function still allow safe lifts', async () => {
@@ -188,7 +224,7 @@ test('strict caller access and module references to Function still allow safe li
     'use strict';
     function outer(data) { function helper() { return 1; } return data.caller + helper(); }
   `;
-  assert.deepEqual(topLevel(await checkBehavior(strict, 'outer({ caller: 2 })')), [
+  expect(topLevel(await checkBehavior(strict, 'outer({ caller: 2 })'))).toStrictEqual([
     'outer',
     'helper',
   ]);
@@ -198,7 +234,10 @@ test('strict caller access and module references to Function still allow safe li
       return helper() + Function('return 2')();
     }
   `;
-  assert.deepEqual(topLevel(await extractFunctions(moduleCode, 'case.mjs')), ['outer', 'helper']);
+  expect(topLevel(await extractFunctions(moduleCode, 'case.mjs'))).toStrictEqual([
+    'outer',
+    'helper',
+  ]);
 });
 
 test('keeps local reads, writes, shorthand references and their callers together', async () => {
@@ -216,7 +255,7 @@ test('keeps local reads, writes, shorthand references and their callers together
   `,
     'outer(3) + outer(5)',
   );
-  assert.deepEqual(topLevel(output), ['offset', 'outer', 'square']);
+  expect(topLevel(output)).toStrictEqual(['offset', 'outer', 'square']);
 });
 
 test('does not capture global references or merge helpers from different scopes', async () => {
@@ -230,7 +269,7 @@ test('does not capture global references or merge helpers from different scopes'
   `,
     "[one(), two(), three(), four(), probe()].join(',')",
   );
-  assert.deepEqual(topLevel(output), ['one', 'two', 'three', 'four', 'probe']);
+  expect(topLevel(output)).toStrictEqual(['one', 'two', 'three', 'four', 'probe']);
 });
 
 test('preserves escaping function identity, reassignment, and per-call state', async () => {
@@ -251,7 +290,7 @@ test('preserves escaping function identity, reassignment, and per-call state', a
   `,
     "[factory() === factory(), named() === named(), count(), reassign(true), reassign(false)].join(',')",
   );
-  assert.deepEqual(topLevel(output), ['factory', 'named', 'count', 'reassign']);
+  expect(topLevel(output)).toStrictEqual(['factory', 'named', 'count', 'reassign']);
 });
 
 for (const kind of ['function*', 'async function*']) {
@@ -272,7 +311,7 @@ for (const kind of ['function*', 'async function*']) {
          const second = Object.getPrototypeOf(factory());
          first !== second && !('marker' in second)`,
       );
-      assert.deepEqual(topLevel(output), ['factory', 'independent']);
+      expect(topLevel(output)).toStrictEqual(['factory', 'independent']);
     }
   });
 }
@@ -290,13 +329,152 @@ test('handles arrows, function expressions and calls before the outer declaratio
   `,
     'result',
   );
-  assert.deepEqual(topLevel(output), ['add', 'increment', 'result', 'run']);
-  assert.ok(output.startsWith('"use strict"'));
+  expect(topLevel(output)).toStrictEqual(['add', 'increment', 'result', 'run']);
+  expect(output.startsWith('"use strict"')).toBeTruthy();
 });
 
-test('a cyclic import can call an exported function before module evaluation', async (t) => {
-  const cwd = mkdtempSync(path.join(tmpdir(), 'funkout-cycle-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+test('selects anonymous expressions and arrows through parentheses without lifting closures', async () => {
+  const code = `
+    function outer(n) {
+      const twice = (function (x) { return x * 2; });
+      const point = ((x) => ({ x }));
+      const named = function plusOne(x) { return x + 1; };
+      const captured = () => n;
+      return named(point((twice)(captured())).x);
+    }
+  `;
+  const run = 'outer(4) + outer(8)';
+  const anonymous = await checkBehavior(code, run, { kinds: ['anonymous'] });
+  expect(topLevel(anonymous)).toStrictEqual(['twice', 'point', 'outer']);
+  const expressions = await checkBehavior(code, run, { kinds: ['expression'] });
+  expect(topLevel(expressions)).toStrictEqual(['twice', 'named', 'outer']);
+  const named = await checkBehavior(code, run, { excludeKinds: ['anonymous'] });
+  expect(topLevel(named)).toStrictEqual(['named', 'outer']);
+});
+
+test('one-line selection uses the original source and exclusions take priority', async () => {
+  const code = `
+    function run(n) {
+      function increment(x) { return x + 1; }
+      const twice = x => 2 * x;
+      const slow = async () => 1;
+      const square = x =>
+        x * x;
+      return square(twice(increment(n)));
+    }
+  `.replace(/\n/g, '\r\n');
+  const result = await checkBehavior(code, 'run(2)', {
+    kinds: ['one-line'],
+    excludeKinds: ['async'],
+  });
+  expect(topLevel(result)).toStrictEqual(['twice', 'run', 'increment']);
+  const arrows = await extractFunctions(code, {
+    fileName: 'case.js',
+    kinds: ['arrow'],
+    excludeKinds: ['one-line'],
+  });
+  expect(topLevel(arrows)).toStrictEqual(['square', 'run']);
+  expect(await extractFunctions(code, { kinds: [] })).toBe(code);
+});
+
+test('selection respects dependencies on excluded siblings and searches unselected parents', async () => {
+  const code = `
+    function run(x) {
+      function base(n) { return n + 1; }
+      const dependent = n => base(n);
+      function nested(n) { const independent = y => y * 2; return independent(n); }
+      return dependent(nested(x));
+    }
+  `;
+  const output = await checkBehavior(code, 'run(3)', { kinds: ['arrow'] });
+  expect(topLevel(output)).toStrictEqual(['independent', 'run']);
+  const both = await checkBehavior(code, 'run(3)', { kinds: ['declaration', 'arrow'] });
+  expect(topLevel(both)).toStrictEqual(['dependent', 'independent', 'run', 'base', 'nested']);
+});
+
+test('anonymous IIFEs get fresh names and keep argument evaluation at the call site', async () => {
+  const code = `
+    const anonymousHelper1 = 10;
+    function run(n) {
+      return (function (x) { return x + 1; })(++n) + ((x) => x * 2)(n) + anonymousHelper1;
+    }
+  `;
+  const output = await checkBehavior(code, 'run(2) + run(5)', { kinds: ['iife'] });
+  expect(topLevel(output)).toStrictEqual([
+    'anonymousHelper2',
+    'anonymousHelper3',
+    'anonymousHelper1',
+    'run',
+  ]);
+  expect(output).toMatch(/anonymousHelper2\(\+\+n\)/);
+  expect(await extractFunctions(output, 'input.js')).toBe(output);
+  expect(await extractFunctions(code, 'input.js', { excludeKinds: ['iife'] })).toBe(code);
+});
+
+test('nested anonymous calls can move with declarations but keep local captures and this', async () => {
+  const code = `
+    function run(n) {
+      function constant() { return (() => (function () { return 3; })())(); }
+      return constant() + (() => n)() + (function () { return arguments[0]; })(2);
+    }
+  `;
+  const output = await checkBehavior(code, 'run(5) + run(2)');
+  expect(topLevel(output)).toStrictEqual([
+    'anonymousHelper1',
+    'anonymousHelper2',
+    'run',
+    'constant',
+  ]);
+  const self = 'function run() { return (() => this.n)(); }';
+  expect(await checkBehavior(self, 'run.call({n: 2})')).toBe(self);
+});
+
+test('IIFEs with contextual types or import cycles stay in place', async () => {
+  for (const code of [
+    'function run() { return ((x) => x * 2)(3); }',
+    'function run(): { ok: true } { return (() => ({ ok: true }))(); }',
+    'import "./other"; export function run() { return (() => 42)(); }',
+    'const alreadyTopLevel = (() => 42)();',
+  ]) {
+    expect(await extractFunctions(code, { kinds: ['iife'] })).toBe(code);
+  }
+  const typed = 'function run() { return ((x: number) => x * 2)(3); }';
+  const output = await extractFunctions(typed, { kinds: ['one-line'] });
+  checkTypes(output, 'case.ts');
+  expect(topLevel(output)).toStrictEqual(['anonymousHelper1', 'run']);
+});
+
+test('keeps returned functions, callback identities and resource lifetimes local', async () => {
+  const code = `
+    function make() { const helper = function () { return 1; }; return helper; }
+    function save(fn) { return fn; }
+    function callback() { return save(x => x + 1); }
+  `;
+  const output = await checkBehavior(code, 'make() !== make() && callback() !== callback()', {
+    kinds: ['one-line', 'anonymous'],
+  });
+  expect(output).toBe(code);
+  const resource = 'async function outer() { await using helper = () => 1; return helper(); }';
+  expect(await extractFunctions(resource, { kinds: ['arrow'] })).toBe(resource);
+});
+
+test('preserves type wrappers and refuses to lift a local type dependency', async () => {
+  const code = `
+    function run() {
+      type Local = (x: number) => number;
+      const local = ((x: number) => x + 1) as Local;
+      const twice = ((x: number) => x * 2) satisfies ((x: number) => number);
+      return local(twice(3));
+    }
+  `;
+  const output = await extractFunctions(code, { kinds: ['arrow'] });
+  expect(topLevel(output)).toStrictEqual(['twice', 'run']);
+  expect(output).toMatch(/satisfies/);
+  checkTypes(output, 'case.ts');
+});
+
+test('a cyclic import can call an exported function before module evaluation', async () => {
+  const cwd = tempDir();
   const code = `
     import "./caller.mjs";
     export function run() {
@@ -306,7 +484,7 @@ test('a cyclic import can call an exported function before module evaluation', a
   `;
   writeFileSync(
     path.join(cwd, 'caller.mjs'),
-    'import { run } from "./entry.mjs"; console.log(run());',
+    'import { run } from "./entry.mjs"; process.stdout.write(JSON.stringify(run()));',
   );
   for (const source of [code, await extractFunctions(code, 'entry.mjs')]) {
     writeFileSync(path.join(cwd, 'entry.mjs'), source);
@@ -314,19 +492,19 @@ test('a cyclic import can call an exported function before module evaluation', a
       cwd,
       encoding: 'utf8',
     });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), '42');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('42');
   }
 });
 
 test('runtime re-exports can form cycles, but type-only imports cannot', async () => {
   const run = 'export function run() { const helper = () => 1; return helper(); }';
   const reexport = 'export * from "./caller"; ' + run;
-  assert.equal(await extractFunctions(reexport), reexport);
+  expect(await extractFunctions(reexport)).toBe(reexport);
   const types = 'import type { Foo } from "./types"; ' + run;
-  assert.deepEqual(topLevel(await extractFunctions(types)), ['helper', 'run']);
+  expect(topLevel(await extractFunctions(types))).toStrictEqual(['helper', 'run']);
   const unused = 'import "./dep"; export function f() { const unused = () => 1; }';
-  assert.deepEqual(topLevel(await extractFunctions(unused)), ['unused', 'f']);
+  expect(topLevel(await extractFunctions(unused))).toStrictEqual(['unused', 'f']);
 });
 
 test('leaves context-dependent helpers, block declarations and early const calls in place', async () => {
@@ -340,7 +518,7 @@ test('leaves context-dependent helpers, block declarations and early const calls
     "function f() { function get() {} return eval('get()'); }",
     "function f() { function get() {} 'use strict'; return this; }",
   ]) {
-    assert.equal(await extractFunctions(code, 'input.js'), code);
+    expect(await extractFunctions(code, 'input.js')).toBe(code);
   }
 });
 
@@ -354,11 +532,11 @@ test('does not move helpers that depend on local types or split overloads', asyn
       function parse(a: string | number) { return Number(a); }
       return [get(value), parse(2)];
     }`;
-  assert.equal(await extractFunctions(code), code);
+  expect(await extractFunctions(code)).toBe(code);
 });
 
-function checkTypes(code, file) {
-  const options = {
+function checkTypes(code: string, file: string) {
+  const options: ts.CompilerOptions = {
     allowJs: true,
     checkJs: true,
     strict: true,
@@ -370,10 +548,7 @@ function checkTypes(code, file) {
     ...ts.createCompilerHost(options),
     getSourceFile: (name) => (name === file ? source : undefined),
   });
-  assert.deepEqual(
-    program.getSemanticDiagnostics(source).map((d) => d.messageText),
-    [],
-  );
+  expect(program.getSemanticDiagnostics(source).map((d) => d.messageText)).toStrictEqual([]);
 }
 
 test('keeps helpers that depend on enclosing narrowing of a file-scope binding', async () => {
@@ -388,7 +563,7 @@ test('keeps helpers that depend on enclosing narrowing of a file-scope binding',
   checkTypes(code, 'case.ts');
   const output = await extractFunctions(code, 'case.ts');
   checkTypes(output, 'case.ts');
-  assert.equal(output, code);
+  expect(output).toBe(code);
 });
 
 test('narrowing can make an optional property visible even on assignable union members', async () => {
@@ -404,7 +579,7 @@ test('narrowing can make an optional property visible even on assignable union m
   checkTypes(code, 'case.ts');
   const output = await extractFunctions(code, 'case.ts');
   checkTypes(output, 'case.ts');
-  assert.deepEqual(topLevel(output), ['readId', 'value', 'outer']);
+  expect(topLevel(output)).toStrictEqual(['readId', 'value', 'outer']);
 });
 
 test('narrowing in a shorthand property is preserved in the return type', async () => {
@@ -419,11 +594,11 @@ test('narrowing in a shorthand property is preserved in the return type', async 
   checkTypes(code, 'case.ts');
   const output = await extractFunctions(code, 'case.ts');
   checkTypes(output, 'case.ts');
-  assert.equal(output, code);
+  expect(output).toBe(code);
 
   const literal =
     'const n = 42; function outer() { const helper = () => ({ n }); return helper(); }';
-  assert.deepEqual(topLevel(await extractFunctions(literal)), ['helper', 'n', 'outer']);
+  expect(topLevel(await extractFunctions(literal))).toStrictEqual(['helper', 'n', 'outer']);
 });
 
 test('polymorphic this types stay inside their class', async () => {
@@ -438,7 +613,7 @@ test('polymorphic this types stay inside their class', async () => {
   checkTypes(code, 'case.ts');
   const output = await extractFunctions(code, 'case.ts');
   checkTypes(output, 'case.ts');
-  assert.equal(output, code);
+  expect(output).toBe(code);
 });
 
 test('JSDoc types can capture an outer template even inside a helper body', async () => {
@@ -463,7 +638,7 @@ test('JSDoc types can capture an outer template even inside a helper body', asyn
   checkTypes(code, 'case.js');
   const output = await extractFunctions(code, 'case.js');
   checkTypes(output, 'case.js');
-  assert.deepEqual(topLevel(output, 'case.js'), ['outer', 'independent']);
+  expect(topLevel(output, 'case.js')).toStrictEqual(['outer', 'independent']);
 });
 
 test('preserves JSX factories and finds helpers inside inline callbacks', async () => {
@@ -477,38 +652,38 @@ test('preserves JSX factories and finds helpers inside inline callbacks', async 
     }
   `;
   const output = await extractFunctions(source, 'render.jsx');
-  assert.deepEqual(topLevel(output, 'render.jsx'), ['render', 'increment']);
-  assert.match(output, /function item\(x\)/);
+  expect(topLevel(output, 'render.jsx')).toStrictEqual(['render', 'increment']);
+  expect(output).toMatch(/function item\(x\)/);
 });
 
 test('keeps comments, identical text inside strings, and automatic semicolon boundaries', async () => {
-  const output = await checkBehavior(
-    `
+  const code = `
     function outer() {
       const text = " function inner() { return 1; }"
       /* helper */ function inner() { return 1; } // trailing
       (function () {})()
       return text + inner()
     }
-  `,
-    'outer()',
-  );
-  assert.deepEqual(topLevel(output), ['outer', 'inner']);
-  assert.match(output, /\/\* helper \*\//);
-  assert.match(output, /\/\/ trailing/);
+  `;
+  const output = await checkBehavior(code, 'outer()', { excludeKinds: ['iife'] });
+  expect(topLevel(output)).toStrictEqual(['outer', 'inner']);
+  expect(output).toMatch(/\/\* helper \*\//);
+  expect(output).toMatch(/\/\/ trailing/);
+  const all = await checkBehavior(code, 'outer()');
+  expect(topLevel(all)).toStrictEqual(['anonymousHelper1', 'outer', 'inner']);
 });
 
 test('finds helpers inside TSX event handlers but keeps stateful callbacks local', async () => {
   const code = readFileSync(path.join(__dirname, '../samples/sample.tsx'), 'utf8');
   const output = await extractFunctions(code, 'sample.tsx');
-  assert.deepEqual(topLevel(output, 'sample.tsx'), [
+  expect(topLevel(output, 'sample.tsx')).toStrictEqual([
     'MathOperations',
     'makeHandler',
     'parseNumber',
   ]);
-  assert.match(output, /export default function MathOperations/);
-  assert.match(output, /onClick=\{add\}/);
-  assert.match(output, /const add = /);
+  expect(output).toMatch(/export default function MathOperations/);
+  expect(output).toMatch(/onClick=\{add\}/);
+  expect(output).toMatch(/const add = /);
 });
 
 test('the TSX example accepts input and computes the same results after extraction', async () => {
@@ -522,51 +697,62 @@ test('the TSX example accepts input and computes the same results after extracti
       },
       reportDiagnostics: true,
     });
-    assert.deepEqual(diagnostics, []);
+    expect(diagnostics).toStrictEqual([]);
 
     // Use real Preact elements and keep hook state between manual renders.
-    const state = [];
+    const state: number[] = [];
     let hook = 0;
-    const component = {};
-    const alerts = [];
-    runInNewContext(outputText, {
-      exports: component,
-      alert: (message) => alerts.push(message),
-      require: () => ({
-        default: require('preact/compat'),
-        useState(initial) {
-          const index = hook++;
-          return [
-            state[index] ?? initial,
-            (value) => {
-              state[index] = value;
-            },
-          ];
-        },
-      }),
-    });
+    const alerts: string[] = [];
+    type Input = { props: { oninput(event: { currentTarget: { value: string } }): void } };
+    type Button = { props: { onClick(): void } };
+    type Result = { props: { children: [string, number] } };
+    type Children = [Input, Input, Button, Button, Button, Button, Result];
+    const Component: () => { props: { children: Children } } = runInNewContext(
+      `${outputText}\nexports.default`,
+      {
+        exports: {},
+        alert: alerts.push.bind(alerts),
+        require: () => ({
+          default: preact,
+          useState(initial: number): [number, (value: number) => void] {
+            const index = hook++;
+            return [
+              state[index] ?? initial,
+              (value) => {
+                state[index] = value;
+              },
+            ];
+          },
+        }),
+      },
+    );
     function render() {
       hook = 0;
-      return component.default().props.children.map((child) => child.props);
+      const [first, second, add, subtract, multiply, divide, result] = Component().props.children;
+      return {
+        first: first.props,
+        second: second.props,
+        buttons: { add, subtract, multiply, divide },
+        result: result.props.children[1],
+      };
     }
-    const [first, second] = render();
+    const { first, second } = render();
     first.oninput({ currentTarget: { value: '12' } });
     second.oninput({ currentTarget: { value: '3' } });
-    const buttons = render().slice(2, 6);
-    const results = buttons.map((button) => {
-      button.onClick();
-      return render()[6].children[1];
+    const results = Object.values(render().buttons).map((button) => {
+      button.props.onClick();
+      return render().result;
     });
-    assert.deepEqual([...results], [15, 9, 36, 4]);
+    expect(results).toStrictEqual([15, 9, 36, 4]);
     second.oninput({ currentTarget: { value: '0' } });
-    render()[5].onClick();
-    assert.deepEqual(alerts, ['Cannot divide by zero.']);
+    render().buttons.divide.props.onClick();
+    expect(alerts).toStrictEqual(['Cannot divide by zero.']);
   }
 });
 
 test('leaves files without helpers untouched and reports malformed input', async () => {
   for (const source of ['', '// comment only', 'export const square = x => x * x;']) {
-    assert.equal(await extractFunctions(source), source);
+    expect(await extractFunctions(source)).toBe(source);
   }
-  await assert.rejects(extractFunctions('function broken( {', 'bad.ts'), /bad\.ts:1:/);
+  await expect(extractFunctions('function broken( {', 'bad.ts')).rejects.toThrow(/bad\.ts:1:/);
 });

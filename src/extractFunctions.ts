@@ -1,8 +1,18 @@
 import path from 'node:path';
 import ts from 'typescript';
 import prettier from 'prettier';
+import {
+  FunctionOptions,
+  FunctionSelection,
+  isWrapper,
+  outerExpression,
+  selectFunctions,
+} from './functionKinds';
 
 type Helper = ts.FunctionDeclaration | ts.VariableStatement;
+type InlineFunction = ts.FunctionExpression | ts.ArrowFunction;
+type Move = { node: Helper | InlineFunction; replacement?: string };
+type Selector = ReturnType<typeof selectFunctions>;
 
 function isDirective(
   statement: ts.Statement,
@@ -13,14 +23,16 @@ function isDirective(
 function hasUseStrict(block: ts.SourceFile | ts.Block): boolean {
   for (const statement of block.statements) {
     if (!isDirective(statement)) break;
-    if (statement.expression.text === 'use strict') return true;
+    // Escapes are decoded in .text, but only the literal spelling enables strict mode.
+    const raw = statement.expression.getText();
+    if (raw === '"use strict"' || raw === "'use strict'") return true;
   }
   return false;
 }
 
 // Only lift declarations directly in a function body. A block declaration can
 // have conditional initialization or different bindings in sloppy scripts.
-function helperName(node: Helper): ts.Identifier | undefined {
+function helperName(node: Helper, selected: Selector): ts.Identifier | undefined {
   if (!ts.isBlock(node.parent) || !ts.isFunctionLike(node.parent.parent)) return;
   // Removing a declaration must not turn a later string into a directive.
   const statements = node.parent.statements;
@@ -29,15 +41,18 @@ function helperName(node: Helper): ts.Identifier | undefined {
   // Even a direct generator call exposes the function's prototype through
   // its iterator. Keep that prototype local to each enclosing invocation.
   if (ts.isFunctionDeclaration(node))
-    return node.body && !node.asteriskToken ? node.name : undefined;
+    return node.body && !node.asteriskToken && selected(node) ? node.name : undefined;
   const { flags, declarations } = node.declarationList;
-  if (!(flags & ts.NodeFlags.Const) || declarations.length !== 1) return;
+  // 'await using' shares the const bit but has per-invocation disposal semantics.
+  if ((flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const || declarations.length !== 1)
+    return;
   const { name, initializer } = declarations[0];
+  if (!ts.isIdentifier(name) || !initializer) return;
+  let fn = initializer;
+  while (isWrapper(fn)) fn = fn.expression;
   if (
-    ts.isIdentifier(name) &&
-    initializer &&
-    (ts.isArrowFunction(initializer) ||
-      (ts.isFunctionExpression(initializer) && !initializer.asteriskToken))
+    (ts.isArrowFunction(fn) || (ts.isFunctionExpression(fn) && !fn.asteriskToken)) &&
+    selected(fn)
   ) {
     return name;
   }
@@ -62,7 +77,8 @@ function symbolOf(checker: ts.TypeChecker, id: ts.Identifier) {
 }
 
 function isDirectCall(id: ts.Identifier) {
-  return ts.isCallExpression(id.parent) && id.parent.expression === id;
+  const callee = outerExpression(id);
+  return ts.isCallExpression(callee.parent) && callee.parent.expression === callee;
 }
 
 function isNarrowed(checker: ts.TypeChecker, ref: ts.Symbol, id: ts.Identifier) {
@@ -85,10 +101,23 @@ function importsAtRuntime(statement: ts.Statement): boolean {
 }
 
 const globalObjects = new Set(['globalThis', 'window', 'self', 'global']);
+const unknownKey = Symbol('computed property');
 
-function accessedProperty(node: ts.Node): string | undefined {
-  if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && !node.dotDotDotToken) {
-    const key = node.propertyName ?? node.name;
+function propertyKey(key: ts.Expression) {
+  return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : unknownKey;
+}
+
+function accessedProperty(node: ts.Node) {
+  // Both "const { key: x } = obj" and "({ key: x } = obj)" read a property.
+  if (
+    (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && !node.dotDotDotToken) ||
+    ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+      ts.isBinaryExpression(node.parent.parent) &&
+      node.parent.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      node.parent.parent.left === node.parent)
+  ) {
+    const key = ts.isBindingElement(node) ? node.propertyName ?? node.name : node.name;
+    if (ts.isComputedPropertyName(key)) return propertyKey(key.expression);
     if (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) return key.text;
   }
   if (!ts.isExpression(node)) return;
@@ -96,12 +125,8 @@ function accessedProperty(node: ts.Node): string | undefined {
   if (ts.isPropertyAccessExpression(access) && access.expression === node) {
     return access.name.text;
   }
-  if (
-    ts.isElementAccessExpression(access) &&
-    access.expression === node &&
-    ts.isStringLiteralLike(access.argumentExpression)
-  ) {
-    return access.argumentExpression.text;
+  if (ts.isElementAccessExpression(access) && access.expression === node) {
+    return propertyKey(access.argumentExpression);
   }
 }
 
@@ -142,7 +167,10 @@ function canMove(
 
 // Return the other declarations that would have to move with this helper.
 // An implicit dependency on the current context disqualifies it altogether.
-function dependenciesOf(node: Helper, checker: ts.TypeChecker): Set<ts.Symbol> | undefined {
+function dependenciesOf(
+  node: Helper | InlineFunction,
+  checker: ts.TypeChecker,
+): Set<ts.Symbol> | undefined {
   const required = new Set<ts.Symbol>();
   const source = node.getSourceFile();
 
@@ -191,12 +219,29 @@ function dependenciesOf(node: Helper, checker: ts.TypeChecker): Set<ts.Symbol> |
   return needsContext(node) ? undefined : required;
 }
 
-function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
+// An anonymous function used directly as a callee cannot escape as a callback.
+// Only skip parentheses here. Type assertions can supply contextual types.
+function canLiftIife(fn: InlineFunction, checked: boolean, checker: ts.TypeChecker) {
+  if (fn.name || fn.asteriskToken) return false;
+  let callee: ts.Expression = fn;
+  while (ts.isParenthesizedExpression(callee.parent)) callee = callee.parent;
+  const call = callee.parent;
+  if (!ts.isCallExpression(call) || call.expression !== callee) return false;
+  // Parameters can infer types from call arguments, and the result can inherit
+  // a contextual type (e.g. a discriminated union) from the surrounding code.
+  if (checked && fn.parameters.some((param) => !param.type)) return false;
+  if (checked && !fn.type && checker.getContextualType(call)) return false;
+  return !!ts.findAncestor(call, ts.isFunctionLike);
+}
+
+function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker, selected: Selector): Move[] {
   const names = new Map<string, ts.Identifier[]>();
   const candidates = new Map<Helper, ts.Identifier>();
+  const iifes: InlineFunction[] = [];
   const isModule = ts.isExternalModule(source);
   const strict = isModule || hasUseStrict(source);
   const canHaveImportCycle = source.statements.some(importsAtRuntime);
+  const checked = !(source.flags & ts.NodeFlags.JavaScriptFile) || /@ts-check\b/.test(source.text);
   const globalProperties = new Set<string>();
   let dynamicScope = false;
 
@@ -204,11 +249,25 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
     return name === 'eval' || (!isModule && name === 'Function');
   }
 
+  function changesScope(node: ts.Node) {
+    return ts.findAncestor(
+      node.parent,
+      (parent) =>
+        ts.isModuleDeclaration(parent) ||
+        (!strict && (ts.isClassLike(parent) || (ts.isBlock(parent) && hasUseStrict(parent)))),
+    );
+  }
+
   function collect(node: ts.Node) {
     // Check properties even when saved for later. In sloppy code a callee
     // can also reveal a directly called helper's identity through .caller.
     const key = accessedProperty(node);
-    if (ts.isWithStatement(node) || canReadBindings(key) || (!strict && key === 'caller'))
+    if (
+      ts.isWithStatement(node) ||
+      (!isModule && (key === 'constructor' || key === unknownKey)) ||
+      (!strict && key === 'caller') ||
+      (typeof key === 'string' && canReadBindings(key))
+    )
       dynamicScope = true;
     const isName = ts.isIdentifier(node) && !isPropertyName(node);
     if (isName) {
@@ -226,22 +285,20 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
           globalObjects.has(node.text) &&
           !checker.resolveName(node.text, node, ts.SymbolFlags.Value, true)))
     ) {
-      if (key === undefined || globalObjects.has(key)) dynamicScope = true;
+      if (typeof key !== 'string' || globalObjects.has(key)) dynamicScope = true;
       else globalProperties.add(key);
     }
     if (ts.isFunctionDeclaration(node) || ts.isVariableStatement(node)) {
-      const name = helperName(node);
-      if (
-        name &&
-        !ts.findAncestor(
-          node.parent,
-          (parent) =>
-            ts.isModuleDeclaration(parent) ||
-            (!strict && (ts.isClassLike(parent) || (ts.isBlock(parent) && hasUseStrict(parent)))),
-        )
-      ) {
-        candidates.set(node, name);
-      }
+      const name = helperName(node, selected);
+      if (name && !changesScope(node)) candidates.set(node, name);
+    } else if (
+      !canHaveImportCycle &&
+      (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) &&
+      selected(node) &&
+      canLiftIife(node, checked, checker) &&
+      !changesScope(node)
+    ) {
+      iifes.push(node);
     }
     ts.forEachChild(node, collect);
   }
@@ -276,7 +333,18 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
       }
     }
   } while (changed);
-  return Array.from(movable.values(), ({ helper }) => helper);
+  const moves: Move[] = Array.from(movable.values(), ({ helper }) => ({ node: helper }));
+  let suffix = 0;
+  for (const node of iifes) {
+    const required = dependenciesOf(node, checker);
+    if (!required || Array.from(required).some((ref) => !movable.has(ref))) continue;
+    let replacement: string;
+    do {
+      replacement = `anonymousHelper${++suffix}`;
+    } while (names.has(replacement) || globalProperties.has(replacement));
+    moves.push({ node, replacement });
+  }
+  return moves.sort((a, b) => a.node.pos - b.node.pos);
 }
 
 function endWithComments(text: string, end: number) {
@@ -284,17 +352,25 @@ function endWithComments(text: string, end: number) {
   return trailing ? trailing[trailing.length - 1].end : end;
 }
 
-function lift(source: ts.SourceFile, ordered: Helper[]): string {
+function lift(source: ts.SourceFile, ordered: Move[]): string {
   const { text } = source;
-  const moved = new Map<Helper, string>();
+  const moved = new Map<ts.Node, string>();
   let index = 0;
 
-  // The preorder walk puts children immediately after their parent. Cut by
+  // Source order puts children immediately after their parent. Cut by
   // source position so identical strings, comments and JSX text are untouched.
   function cut(start: number, end: number): string {
     let result = '';
-    while (index < ordered.length && ordered[index].end <= end) {
-      const helper = ordered[index++];
+    while (index < ordered.length && ordered[index].node.end <= end) {
+      const { node: helper, replacement } = ordered[index++];
+      if (replacement) {
+        // Keep the call and its arguments in place, including their evaluation order.
+        const from = helper.getStart(source);
+        result += text.slice(start, from) + replacement;
+        moved.set(helper, `const ${replacement} = ${cut(from, helper.end)};`);
+        start = helper.end;
+        continue;
+      }
       const first = ts.isBlock(helper.parent) && helper.parent.statements[0] === helper;
       const from = first
         ? helper.pos
@@ -325,9 +401,13 @@ function lift(source: ts.SourceFile, ordered: Helper[]): string {
   const body = cut(prefix, text.length);
   return [
     text.slice(0, prefix),
-    ...ordered.filter(ts.isVariableStatement).map((node) => moved.get(node)),
+    ...ordered
+      .filter(({ node }) => !ts.isFunctionDeclaration(node))
+      .map(({ node }) => moved.get(node)),
     body,
-    ...ordered.filter(ts.isFunctionDeclaration).map((node) => moved.get(node)),
+    ...ordered
+      .filter(({ node }) => ts.isFunctionDeclaration(node))
+      .map(({ node }) => moved.get(node)),
   ].join('\n\n');
 }
 
@@ -362,10 +442,23 @@ export function parseSource(code: string, fileName = 'input.ts') {
   return { source, program };
 }
 
-/** Lift independent helpers in a complete file. The filename selects JS, TS, JSX or TSX syntax. */
-export async function extractFunctions(code: string, fileName = 'input.ts'): Promise<string> {
+/** Lift independent helpers in a complete file. Only selected, safe helpers can move. */
+export function extractFunctions(code: string, options?: FunctionOptions): Promise<string>;
+export function extractFunctions(
+  code: string,
+  fileName?: string,
+  options?: FunctionSelection,
+): Promise<string>;
+export async function extractFunctions(
+  code: string,
+  fileOrOptions: string | FunctionOptions = 'input.ts',
+  options: FunctionSelection = {},
+): Promise<string> {
+  const { fileName = 'input.ts', ...selection } =
+    typeof fileOrOptions === 'string' ? { ...options, fileName: fileOrOptions } : fileOrOptions;
+  const selected = selectFunctions(selection);
   const { source, program } = parseSource(code, fileName);
-  const helpers = findHelpers(source, program.getTypeChecker());
+  const helpers = findHelpers(source, program.getTypeChecker(), selected);
   if (!helpers.length) return code;
   return prettier.format(lift(source, helpers), { filepath: fileName });
 }
