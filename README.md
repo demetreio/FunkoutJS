@@ -10,7 +10,7 @@ Use Node.js 20 or newer. Install the package archive from a
 For example, with the development archive in your project directory, run
 
 ```sh
-npm install --save-dev ./funkoutjs-1.0.0-SNAPSHOT.tgz
+npm install --save-dev ./funkoutjs-1.0.1-SNAPSHOT.tgz
 npx funkout --help
 ```
 

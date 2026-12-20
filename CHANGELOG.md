@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## Unreleased
 
+- Fixed the release workflow so merging a pull request from `develop` into `master` publishes a stable archive and advances `develop` to the next patch snapshot.
+
+## [1.0.0] - 2026-12-20
+
 - Added whole-file refactoring through `funkout --refactor` and `extractFunctions`.
 - Added checks for closures, name collisions, circular imports, type dependencies and linked output paths.
 - Preserved iterator prototype identity for generators and skipped refactoring when indirect `eval` could observe lifted bindings.

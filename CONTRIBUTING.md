@@ -24,27 +24,31 @@ node dist/index.js samples/sample.tsx --json
 - Document user-facing changes in the README and changelog.
 
 Pull requests run the tests and install the packed archive in an empty project
-to check the CLI and library entry points.
+to check the CLI and library entry points. They also run `bash test/release.sh`,
+which simulates a merge and release against a temporary local Git remote.
 
 ## Release process
 
-Keep `develop` at `X.Y.Z-SNAPSHOT`. Update the changelog on `develop`, then
-create a release branch from its current tip when you are ready to publish.
-For example, to release `1.0.0-SNAPSHOT` as `1.0.0`, run
+Keep `develop` at `X.Y.Z-SNAPSHOT` and update the changelog there. To release,
+merge a pull request from this repository's `develop` branch into `master`.
+Keep `develop` available for the automatic version bump. Closing the PR
+without merging, merging another branch or pushing directly to `master`
+does not trigger a release.
 
-```sh
-git fetch origin
-git push origin refs/remotes/origin/develop:refs/heads/release/1.0.0
-```
+For example, when `develop` contains `1.0.1-SNAPSHOT`, the
+[release workflow](.github/workflows/release.yml) does the following.
 
-The [release workflow](.github/workflows/release.yml) checks the branch name
-and starting commit, removes `-SNAPSHOT` from the npm manifest and lockfile,
-runs the tests, and packs the library. It tags the stable commit
-`v1.0.0`, leaves `release/1.0.0` at that commit, and merges `1.0.1-SNAPSHOT`
-back into `develop`. These Git updates are pushed atomically. The workflow
-then attaches the package archive to a GitHub Release. It leaves `master`
-and the npm registry unchanged.
+1. Checks out the merged commit, sets the manifest and lockfile to `1.0.1`,
+   runs the tests and packs the library.
+2. Commits `1.0.1` on `master`, tags it `v1.0.1`, then merges that commit
+   into `develop` with version `1.0.2-SNAPSHOT`.
+3. Pushes both branches and the tag atomically, then attaches
+   `funkoutjs-1.0.1.tgz` to a GitHub Release. The npm registry is unchanged.
 
-The workflow needs permission to push the branches and tag. Once the workflow
-is present on the default branch, selecting **Run workflow** on **develop**
-also starts a release. Use only one trigger per version.
+The workflow needs write access to both branches and tags. Existing tags
+with or without the `v` prefix prevent reusing a version.
+
+For a release that leaves `master` unchanged, the existing alternatives are
+**Run workflow** on `develop` or creating `release/X.Y.Z` at the tip of
+`develop`. Both put the stable commit on `release/X.Y.Z` and advance
+`develop`. Use only one trigger per version.

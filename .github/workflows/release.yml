@@ -2,6 +2,7 @@ name: Test and release FunkoutJS
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   push:
     branches: ['release/*']
   workflow_dispatch:
@@ -11,7 +12,7 @@ permissions:
 
 jobs:
   test:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -23,6 +24,8 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts
       - run: npm test
+      - name: Simulate a develop merge and release in a local repository
+        run: bash test/release.sh
       - name: Install the archive in an empty project
         run: |
           archive=$(npm pack --ignore-scripts --silent)
@@ -37,21 +40,28 @@ jobs:
           node -e "require('funkoutjs/extractor').extractFunctionsFromCode('')"
 
   release:
-    # Only a new release branch or an explicit dispatch on develop can release.
+    # Only a merged develop PR from this repository can release on master.
     if: >-
-      (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+      (github.event_name == 'pull_request' && github.event.action == 'closed' &&
+       github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'master' &&
+       github.event.pull_request.head.ref == 'develop' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') &&
+       github.event.created && !github.event.deleted) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+    env:
+      RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
     concurrency:
       group: funkoutjs-release
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
