@@ -13,6 +13,10 @@ Extract ("funk out") every nested function-like construct from JavaScript / Type
 
 Built on top of [ts-morph] for precise AST navigation. Ships both a library API and a CLI.
 
+To keep the complete file and lift only independent helpers, use
+[`extractFunctions` or the refactoring CLI](REFACTORING.md). The snippet
+extraction API below is intended for code analysis.
+
 ## Install
 
 ```bash

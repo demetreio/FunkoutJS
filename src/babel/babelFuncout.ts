@@ -1,52 +1,38 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import * as parser from "@babel/parser";
-import traverse from "@babel/traverse";
+import traverse, { NodePath } from "@babel/traverse";
+import { FunctionDeclaration } from "@babel/types";
 import generate from "@babel/generator";
-import * as t from "@babel/types";
+import { extractFunctions } from "../extractFunctions";
 
-const sampleTestCode = `
-function func1() {
-    function func2() {
-        console.log('func2');
-        function func3() {
-            console.log('func3');
-        }
-        function func4() {
-            console.log('func4');
-        }
-        func3();
-        func4();
-    }
-    function func5() {
-        console.log('func5');
-        function func6() {
-            console.log('func6');
-        }
-        function func7() {
-            console.log('func7');
-        }
-        func6();
-        func7();
-    }
-    func2();
-    func5();
-}`;
-
-const ast = parser.parse(sampleTestCode, {
+async function main() {
+  const debug = process.argv.includes("--debug");
+  const sampleTestCode = readFileSync(
+    path.resolve(__dirname, "../../samples/simple_sample.ts"),
+    "utf8",
+  );
+  const ast = parser.parse(await extractFunctions(sampleTestCode), {
     sourceType: "module",
     plugins: ["typescript"],
-});
+  });
 
-// Step 2: Create a new, empty AST
-const newAST = t.file(t.program([]));
-
-// Step 3: Traverse and extract functions
-traverse(ast, {
-    FunctionDeclaration(path) {
-        const newNode = t.cloneNode(path.node);
-        newAST.program.body.push(newNode);
+  // This demo has no closures. Verify the result with a second parser.
+  traverse(ast, {
+    enter(path: NodePath) {
+      if (debug) console.error(path);
     },
-});
+    FunctionDeclaration(path: NodePath<FunctionDeclaration>) {
+      if (debug) console.error("Found function:", path.node.id?.name);
+      if (!path.parentPath.isProgram()) {
+        throw new Error(`Still nested: ${path.node.id?.name}`);
+      }
+    },
+  });
+  console.log(generate(ast).code);
+}
 
-// Step 4: Generate code from the new AST
-const {code: generatedCode} = generate(newAST);
-console.log(generatedCode);
+main().catch((error: Error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

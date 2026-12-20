@@ -1,0 +1,297 @@
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
+const ts = require("typescript");
+const { extractFunctions } = require("..");
+
+function topLevel(code, file = "input.ts") {
+  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest);
+  return source.statements.flatMap((stmt) => {
+    if (ts.isFunctionDeclaration(stmt)) return [stmt.name.text];
+    if (ts.isVariableStatement(stmt)) {
+      return stmt.declarationList.declarations.map((d) => d.name.text);
+    }
+    return [];
+  });
+}
+
+async function checkBehavior(code, expression) {
+  const output = await extractFunctions(code, "input.js");
+  const evaluate = (source) => runInNewContext(`${source}\n;${expression}`);
+  assert.deepEqual(evaluate(output), evaluate(code));
+  return output;
+}
+
+test("lifts deep helpers once in source order without moving top-level code", async () => {
+  const code = `
+    const calls = [];
+    calls.push(outer(3));
+    function outer(n) {
+      return first(n) + last();
+      function first(x) {
+        function twice(v) { return v * 2; }
+        return twice(x);
+      }
+      function last() { return 1; }
+    }
+    calls.push(outer(5));
+  `;
+  const output = await checkBehavior(code, "calls.join(',')");
+  assert.deepEqual(topLevel(output), [
+    "calls",
+    "outer",
+    "first",
+    "twice",
+    "last",
+  ]);
+  assert.equal((output.match(/function twice/g) || []).length, 1);
+  assert.equal(await extractFunctions(output, "input.js"), output);
+});
+
+test("lifts mutually recursive siblings and retains file-scope dependencies", async () => {
+  const output = await checkBehavior(
+    `
+    const zero = 0;
+    function parity(n) {
+      function even(x) { return x === zero || odd(x - 1); }
+      function odd(x) { return x !== zero && even(x - 1); }
+      return even(n);
+    }
+  `,
+    "parity(4) && !parity(3)",
+  );
+  assert.deepEqual(topLevel(output), ["zero", "parity", "even", "odd"]);
+});
+
+test("distinguishes property names from bindings and preserves file pragmas", async () => {
+  const output = await checkBehavior(
+    `// @ts-check
+    const config = { size: 2 };
+    function run() {
+      const size = () => config.size
+      return size()
+    }
+  `,
+    "run()",
+  );
+  assert.deepEqual(topLevel(output), ["size", "config", "run"]);
+  assert.ok(output.startsWith("// @ts-check"));
+});
+
+test("keeps local reads, writes, shorthand references and their callers together", async () => {
+  const output = await checkBehavior(
+    `
+    const offset = 100;
+    function outer(offset) {
+      let total = 0;
+      function invoke() { return sum(); }
+      function sum() { total += read().offset; return total; }
+      function read() { return {offset}; }
+      function square(n) { return n * n; }
+      return square(invoke() + invoke());
+    }
+  `,
+    "outer(3) + outer(5)",
+  );
+  assert.deepEqual(topLevel(output), ["offset", "outer", "square"]);
+});
+
+test("does not capture global references or merge helpers from different scopes", async () => {
+  const output = await checkBehavior(
+    `
+    function one() { function helper() { return 1; } return helper(); }
+    function two() { function helper() { return 2; } return helper(); }
+    function three() { function missing() { return 3; } return missing(); }
+    function four() { function one() { return 4; } return one(); }
+    function probe() { return typeof missing; }
+  `,
+    "[one(), two(), three(), four(), probe()].join(',')",
+  );
+  assert.deepEqual(topLevel(output), ["one", "two", "three", "four", "probe"]);
+});
+
+test("preserves escaping function identity, reassignment, and per-call state", async () => {
+  const output = await checkBehavior(
+    `
+    function factory() { function get() {} return get; }
+    function named() { const fn = function inner() { return inner; }; return fn(); }
+    function count() {
+      function tick() { return ++tick.value; }
+      tick.value = 0;
+      return tick();
+    }
+    function reassign(flag) {
+      function result() { return 1; }
+      if (flag) result = () => 2;
+      return result();
+    }
+  `,
+    "[factory() === factory(), named() === named(), count(), reassign(true), reassign(false)].join(',')",
+  );
+  assert.deepEqual(topLevel(output), ["factory", "named", "count", "reassign"]);
+});
+
+test("handles arrows, function expressions and calls before the outer declaration", async () => {
+  const output = await checkBehavior(
+    `
+    "use strict";
+    const result = run(5);
+    function run(value) {
+      const add = (a, b) => a + b;
+      const increment = function plusOne(n) { return n + 1; };
+      return add(increment(value), value);
+    }
+  `,
+    "result",
+  );
+  assert.deepEqual(topLevel(output), ["add", "increment", "result", "run"]);
+  assert.ok(output.startsWith('"use strict"'));
+});
+
+test("leaves context-dependent helpers, block declarations and early const calls in place", async () => {
+  for (const code of [
+    "function f() { const get = () => this.x; return get(); }",
+    "function f() { const get = () => arguments[0]; return get(); }",
+    "function f() { const get = () => new.target; return get(); }",
+    "function f(x) { if (x) { function get() {} return get(); } }",
+    "function f() { return get(); const get = () => 2; }",
+    "function f() { return later(); const get = () => 2; function later(){return get();} }",
+    "function f() { function get() {} return eval('get()'); }",
+    "function f() { function get() {} 'use strict'; return this; }",
+  ]) {
+    assert.equal(await extractFunctions(code, "input.js"), code);
+  }
+});
+
+test("does not move helpers that depend on local types or split overloads", async () => {
+  const code = `
+    export function outer<T>(value: T) {
+      type Local = { value: T };
+      function get(arg: T): Local { return {value: arg}; }
+      function parse(a: string): number;
+      function parse(a: number): number;
+      function parse(a: string | number) { return Number(a); }
+      return [get(value), parse(2)];
+    }`;
+  assert.equal(await extractFunctions(code), code);
+});
+
+test("preserves JSX factories and finds helpers inside inline callbacks", async () => {
+  const source = `
+    function render(React, items) {
+      function item(x) { return <li>{x}</li>; }
+      return items.map(x => {
+        function increment(n) { return n + 1; }
+        return item(increment(x));
+      });
+    }
+  `;
+  const output = await extractFunctions(source, "render.jsx");
+  assert.deepEqual(topLevel(output, "render.jsx"), ["render", "increment"]);
+  assert.match(output, /function item\(x\)/);
+});
+
+test("keeps comments, identical text inside strings, and automatic semicolon boundaries", async () => {
+  const output = await checkBehavior(
+    `
+    function outer() {
+      const text = " function inner() { return 1; }"
+      /* helper */ function inner() { return 1; } // trailing
+      (function () {})()
+      return text + inner()
+    }
+  `,
+    "outer()",
+  );
+  assert.deepEqual(topLevel(output), ["outer", "inner"]);
+  assert.match(output, /\/\* helper \*\//);
+  assert.match(output, /\/\/ trailing/);
+});
+
+test("finds helpers inside TSX event handlers but keeps stateful callbacks local", async () => {
+  const code = readFileSync(
+    path.join(__dirname, "../samples/sample.tsx"),
+    "utf8",
+  );
+  const output = await extractFunctions(code, "sample.tsx");
+  assert.deepEqual(topLevel(output, "sample.tsx"), [
+    "some",
+    "MathOperations",
+    "handleNumber2ChangeSubFunction",
+  ]);
+  assert.match(output, /export default function MathOperations/);
+  assert.match(output, /onClick=\{add\}/);
+  assert.match(output, /const add = /);
+});
+
+test("the TSX example accepts input and computes the same results after extraction", async () => {
+  const code = readFileSync(
+    path.join(__dirname, "../samples/sample.tsx"),
+    "utf8",
+  );
+  for (const source of [code, await extractFunctions(code, "sample.tsx")]) {
+    const { outputText, diagnostics } = ts.transpileModule(source, {
+      fileName: "sample.tsx",
+      compilerOptions: {
+        jsx: ts.JsxEmit.React,
+        module: ts.ModuleKind.CommonJS,
+      },
+      reportDiagnostics: true,
+    });
+    assert.deepEqual(diagnostics, []);
+
+    // Use real Preact elements and keep hook state between manual renders.
+    const state = [];
+    let hook = 0;
+    const component = {};
+    const alerts = [];
+    runInNewContext(outputText, {
+      exports: component,
+      alert: (message) => alerts.push(message),
+      require: () => ({
+        default: require("preact/compat"),
+        useState(initial) {
+          const index = hook++;
+          return [
+            state[index] ?? initial,
+            (value) => {
+              state[index] = value;
+            },
+          ];
+        },
+      }),
+    });
+    function render() {
+      hook = 0;
+      return component.default().props.children.map((child) => child.props);
+    }
+    const [first, second] = render();
+    first.oninput({ currentTarget: { value: "12" } });
+    second.oninput({ currentTarget: { value: "3" } });
+    const buttons = render().slice(2, 6);
+    const results = buttons.map((button) => {
+      button.onClick();
+      return render()[6].children[1];
+    });
+    assert.deepEqual([...results], [15, 9, 36, 4]);
+    second.oninput({ currentTarget: { value: "0" } });
+    render()[5].onClick();
+    assert.deepEqual(alerts, ["Cannot divide by zero."]);
+  }
+});
+
+test("leaves files without helpers untouched and reports malformed input", async () => {
+  for (const source of [
+    "",
+    "// comment only",
+    "export const square = x => x * x;",
+  ]) {
+    assert.equal(await extractFunctions(source), source);
+  }
+  await assert.rejects(
+    extractFunctions("function broken( {", "bad.ts"),
+    /bad\.ts:1:/,
+  );
+});

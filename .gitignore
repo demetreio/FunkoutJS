@@ -3,6 +3,7 @@ node_modules/
 
 # Build output
 dist/
+generated/
 
 # Logs
 npm-debug.log*
@@ -25,4 +26,5 @@ coverage/
 # Misc
 temp/
 .tmp/
+.env
 

@@ -1,6 +1,6 @@
 {
   "name": "funkoutjs",
-  "version": "0.1.0",
+  "version": "1.0.0-SNAPSHOT",
   "description": "Extract (flatten) nested functions (declarations, arrows, expressions, methods) from JS/TS source using ts-morph.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -8,7 +8,8 @@
     "funkout": "dist/index.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "REFACTORING.md"
   ],
   "exports": {
     ".": {
@@ -25,8 +26,10 @@
     "build": "tsc -p tsconfig.build.json",
     "clean": "rm -rf dist",
     "dev": "tsc -w -p tsconfig.build.json",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "npm run build && node --test test/cli.test.js test/extractFunctions.test.js && vitest run tests/",
+    "test:watch": "vitest tests/",
+    "funkoutjs": "npm run build && node dist/refactor.js",
+    "babelfunkout": "npm run build && node dist/babel/babelFuncout.js",
     "format": "prettier --write .",
     "lint:types": "tsc --noEmit -p tsconfig.build.json",
     "prepare": "npm run build"
@@ -41,29 +44,28 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/your-user/funkoutjs.git"
+    "url": "https://github.com/demetreio/funcoutjs.git"
   },
   "author": "Demetre Iobashvili",
   "license": "MIT",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": "20 || >=22"
+  },
   "sideEffects": false,
   "devDependencies": {
-    "@types/babel__generator": "^7.6.8",
-    "@types/babel__traverse": "^7.20.5",
-    "@types/lodash": "^4.17.0",
-    "@types/node": "^20.11.30",
-    "@types/prettier": "^3.0.0",
-    "prettier": "^3.2.5",
-    "typescript": "^5.4.3",
-    "vitest": "^1.6.0"
-  },
-  "dependencies": {
     "@babel/generator": "^7.24.4",
     "@babel/parser": "^7.24.4",
     "@babel/traverse": "^7.24.1",
     "@babel/types": "^7.24.0",
-    "lodash": "^4.17.21",
+    "@types/babel__generator": "^7.6.8",
+    "@types/babel__traverse": "^7.20.5",
+    "@types/node": "^24.19.5",
     "preact": "^10.20.1",
-    "ts-morph": "^22.0.0"
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "prettier": "^3.2.5",
+    "ts-morph": "^28.0.0",
+    "typescript": "^5.4.3"
   }
 }

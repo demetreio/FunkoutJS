@@ -4,6 +4,7 @@ import path from 'path';
 import { extractFunctionsFromSourceFile, extractFunctionsFromCode, extractAndFormat, ExtractOptions } from './extractor';
 
 export * from './extractor';
+export { extractFunctions } from './extractFunctions';
 
 interface CLIArgs extends ExtractOptions {
   inputPath?: string;
