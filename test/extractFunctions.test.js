@@ -1,14 +1,14 @@
-const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
-const { tmpdir } = require("node:os");
-const path = require("node:path");
-const { test } = require("node:test");
-const { runInNewContext } = require("node:vm");
-const ts = require("typescript");
-const { extractFunctions } = require("..");
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { runInNewContext } = require('node:vm');
+const ts = require('typescript');
+const { extractFunctions } = require('..');
 
-function topLevel(code, file = "input.ts") {
+function topLevel(code, file = 'input.ts') {
   const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest);
   return source.statements.flatMap((stmt) => {
     if (ts.isFunctionDeclaration(stmt)) return [stmt.name.text];
@@ -20,13 +20,13 @@ function topLevel(code, file = "input.ts") {
 }
 
 async function checkBehavior(code, expression) {
-  const output = await extractFunctions(code, "input.js");
+  const output = await extractFunctions(code, 'input.js');
   const evaluate = (source) => runInNewContext(`${source}\n;${expression}`);
   assert.deepEqual(evaluate(output), evaluate(code));
   return output;
 }
 
-test("lifts deep helpers once in source order without moving top-level code", async () => {
+test('lifts deep helpers once in source order without moving top-level code', async () => {
   const code = `
     const calls = [];
     calls.push(outer(3));
@@ -41,18 +41,12 @@ test("lifts deep helpers once in source order without moving top-level code", as
     calls.push(outer(5));
   `;
   const output = await checkBehavior(code, "calls.join(',')");
-  assert.deepEqual(topLevel(output), [
-    "calls",
-    "outer",
-    "first",
-    "twice",
-    "last",
-  ]);
+  assert.deepEqual(topLevel(output), ['calls', 'outer', 'first', 'twice', 'last']);
   assert.equal((output.match(/function twice/g) || []).length, 1);
-  assert.equal(await extractFunctions(output, "input.js"), output);
+  assert.equal(await extractFunctions(output, 'input.js'), output);
 });
 
-test("lifts mutually recursive siblings and retains file-scope dependencies", async () => {
+test('lifts mutually recursive siblings and retains file-scope dependencies', async () => {
   const output = await checkBehavior(
     `
     const zero = 0;
@@ -62,12 +56,12 @@ test("lifts mutually recursive siblings and retains file-scope dependencies", as
       return even(n);
     }
   `,
-    "parity(4) && !parity(3)",
+    'parity(4) && !parity(3)',
   );
-  assert.deepEqual(topLevel(output), ["zero", "parity", "even", "odd"]);
+  assert.deepEqual(topLevel(output), ['zero', 'parity', 'even', 'odd']);
 });
 
-test("distinguishes property names from bindings and preserves file pragmas", async () => {
+test('distinguishes property names from bindings and preserves file pragmas', async () => {
   const output = await checkBehavior(
     `// @ts-check
     const config = { size: 2 };
@@ -76,18 +70,14 @@ test("distinguishes property names from bindings and preserves file pragmas", as
       return size()
     }
   `,
-    "run()",
+    'run()',
   );
-  assert.deepEqual(topLevel(output), ["size", "config", "run"]);
-  assert.ok(output.startsWith("// @ts-check"));
+  assert.deepEqual(topLevel(output), ['size', 'config', 'run']);
+  assert.ok(output.startsWith('// @ts-check'));
 });
 
-test("script helpers cannot overwrite or be overwritten by global properties", async () => {
-  for (const property of [
-    "globalThis.helper",
-    "globalThis['helper']",
-    "this.helper",
-  ]) {
+test('script helpers cannot overwrite or be overwritten by global properties', async () => {
+  for (const property of ['globalThis.helper', "globalThis['helper']", 'this.helper']) {
     const output = await checkBehavior(
       `
         ${property} = () => 9;
@@ -97,29 +87,29 @@ test("script helpers cannot overwrite or be overwritten by global properties", a
           return helper() + independent();
         }
       `,
-      "outer()",
+      'outer()',
     );
-    assert.deepEqual(topLevel(output), ["outer", "independent"]);
+    assert.deepEqual(topLevel(output), ['outer', 'independent']);
   }
   const dynamic = `
     globalThis["hel" + "per"] = () => 9;
     function outer() { function helper() { return 1; } return helper(); }
   `;
-  await checkBehavior(dynamic, "outer()");
+  await checkBehavior(dynamic, 'outer()');
 });
 
-test("a local variable named self does not block unrelated helpers", async () => {
+test('a local variable named self does not block unrelated helpers', async () => {
   const output = await checkBehavior(
     `function outer(self) {
        function helper() { return 1; }
        return self.helper + helper();
      }`,
-    "outer({ helper: 2 })",
+    'outer({ helper: 2 })',
   );
-  assert.deepEqual(topLevel(output), ["outer", "helper"]);
+  assert.deepEqual(topLevel(output), ['outer', 'helper']);
 });
 
-test("keeps local reads, writes, shorthand references and their callers together", async () => {
+test('keeps local reads, writes, shorthand references and their callers together', async () => {
   const output = await checkBehavior(
     `
     const offset = 100;
@@ -132,12 +122,12 @@ test("keeps local reads, writes, shorthand references and their callers together
       return square(invoke() + invoke());
     }
   `,
-    "outer(3) + outer(5)",
+    'outer(3) + outer(5)',
   );
-  assert.deepEqual(topLevel(output), ["offset", "outer", "square"]);
+  assert.deepEqual(topLevel(output), ['offset', 'outer', 'square']);
 });
 
-test("does not capture global references or merge helpers from different scopes", async () => {
+test('does not capture global references or merge helpers from different scopes', async () => {
   const output = await checkBehavior(
     `
     function one() { function helper() { return 1; } return helper(); }
@@ -148,10 +138,10 @@ test("does not capture global references or merge helpers from different scopes"
   `,
     "[one(), two(), three(), four(), probe()].join(',')",
   );
-  assert.deepEqual(topLevel(output), ["one", "two", "three", "four", "probe"]);
+  assert.deepEqual(topLevel(output), ['one', 'two', 'three', 'four', 'probe']);
 });
 
-test("preserves escaping function identity, reassignment, and per-call state", async () => {
+test('preserves escaping function identity, reassignment, and per-call state', async () => {
   const output = await checkBehavior(
     `
     function factory() { function get() {} return get; }
@@ -169,10 +159,10 @@ test("preserves escaping function identity, reassignment, and per-call state", a
   `,
     "[factory() === factory(), named() === named(), count(), reassign(true), reassign(false)].join(',')",
   );
-  assert.deepEqual(topLevel(output), ["factory", "named", "count", "reassign"]);
+  assert.deepEqual(topLevel(output), ['factory', 'named', 'count', 'reassign']);
 });
 
-test("handles arrows, function expressions and calls before the outer declaration", async () => {
+test('handles arrows, function expressions and calls before the outer declaration', async () => {
   const output = await checkBehavior(
     `
     "use strict";
@@ -183,14 +173,14 @@ test("handles arrows, function expressions and calls before the outer declaratio
       return add(increment(value), value);
     }
   `,
-    "result",
+    'result',
   );
-  assert.deepEqual(topLevel(output), ["add", "increment", "result", "run"]);
+  assert.deepEqual(topLevel(output), ['add', 'increment', 'result', 'run']);
   assert.ok(output.startsWith('"use strict"'));
 });
 
-test("a cyclic import can call an exported function before module evaluation", async (t) => {
-  const cwd = mkdtempSync(path.join(tmpdir(), "funkout-cycle-"));
+test('a cyclic import can call an exported function before module evaluation', async (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'funkout-cycle-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const code = `
     import "./caller.mjs";
@@ -200,45 +190,46 @@ test("a cyclic import can call an exported function before module evaluation", a
     }
   `;
   writeFileSync(
-    path.join(cwd, "caller.mjs"),
+    path.join(cwd, 'caller.mjs'),
     'import { run } from "./entry.mjs"; console.log(run());',
   );
-  for (const source of [code, await extractFunctions(code, "entry.mjs")]) {
-    writeFileSync(path.join(cwd, "entry.mjs"), source);
-    const result = spawnSync(process.execPath, ["entry.mjs"], {
+  for (const source of [code, await extractFunctions(code, 'entry.mjs')]) {
+    writeFileSync(path.join(cwd, 'entry.mjs'), source);
+    const result = spawnSync(process.execPath, ['entry.mjs'], {
       cwd,
-      encoding: "utf8",
+      encoding: 'utf8',
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), "42");
+    assert.equal(result.stdout.trim(), '42');
   }
 });
 
-test("runtime re-exports can form cycles, but type-only imports cannot", async () => {
-  const run =
-    "export function run() { const helper = () => 1; return helper(); }";
+test('runtime re-exports can form cycles, but type-only imports cannot', async () => {
+  const run = 'export function run() { const helper = () => 1; return helper(); }';
   const reexport = 'export * from "./caller"; ' + run;
   assert.equal(await extractFunctions(reexport), reexport);
   const types = 'import type { Foo } from "./types"; ' + run;
-  assert.deepEqual(topLevel(await extractFunctions(types)), ["helper", "run"]);
+  assert.deepEqual(topLevel(await extractFunctions(types)), ['helper', 'run']);
+  const unused = 'import "./dep"; export function f() { const unused = () => 1; }';
+  assert.deepEqual(topLevel(await extractFunctions(unused)), ['unused', 'f']);
 });
 
-test("leaves context-dependent helpers, block declarations and early const calls in place", async () => {
+test('leaves context-dependent helpers, block declarations and early const calls in place', async () => {
   for (const code of [
-    "function f() { const get = () => this.x; return get(); }",
-    "function f() { const get = () => arguments[0]; return get(); }",
-    "function f() { const get = () => new.target; return get(); }",
-    "function f(x) { if (x) { function get() {} return get(); } }",
-    "function f() { return get(); const get = () => 2; }",
-    "function f() { return later(); const get = () => 2; function later(){return get();} }",
+    'function f() { const get = () => this.x; return get(); }',
+    'function f() { const get = () => arguments[0]; return get(); }',
+    'function f() { const get = () => new.target; return get(); }',
+    'function f(x) { if (x) { function get() {} return get(); } }',
+    'function f() { return get(); const get = () => 2; }',
+    'function f() { return later(); const get = () => 2; function later(){return get();} }',
     "function f() { function get() {} return eval('get()'); }",
     "function f() { function get() {} 'use strict'; return this; }",
   ]) {
-    assert.equal(await extractFunctions(code, "input.js"), code);
+    assert.equal(await extractFunctions(code, 'input.js'), code);
   }
 });
 
-test("does not move helpers that depend on local types or split overloads", async () => {
+test('does not move helpers that depend on local types or split overloads', async () => {
   const code = `
     export function outer<T>(value: T) {
       type Local = { value: T };
@@ -270,7 +261,7 @@ function checkTypes(code, file) {
   );
 }
 
-test("polymorphic this types stay inside their class", async () => {
+test('polymorphic this types stay inside their class', async () => {
   const code = `
     export class C {
       m() {
@@ -279,13 +270,13 @@ test("polymorphic this types stay inside their class", async () => {
       }
     }
   `;
-  checkTypes(code, "case.ts");
-  const output = await extractFunctions(code, "case.ts");
-  checkTypes(output, "case.ts");
+  checkTypes(code, 'case.ts');
+  const output = await extractFunctions(code, 'case.ts');
+  checkTypes(output, 'case.ts');
   assert.equal(output, code);
 });
 
-test("JSDoc types can capture an outer template even inside a helper body", async () => {
+test('JSDoc types can capture an outer template even inside a helper body', async () => {
   const code = `// @ts-check
     /**
      * @template T
@@ -304,13 +295,13 @@ test("JSDoc types can capture an outer template even inside a helper body", asyn
       return [identity(value), empty(), independent(2)];
     }
   `;
-  checkTypes(code, "case.js");
-  const output = await extractFunctions(code, "case.js");
-  checkTypes(output, "case.js");
-  assert.deepEqual(topLevel(output, "case.js"), ["outer", "independent"]);
+  checkTypes(code, 'case.js');
+  const output = await extractFunctions(code, 'case.js');
+  checkTypes(output, 'case.js');
+  assert.deepEqual(topLevel(output, 'case.js'), ['outer', 'independent']);
 });
 
-test("preserves JSX factories and finds helpers inside inline callbacks", async () => {
+test('preserves JSX factories and finds helpers inside inline callbacks', async () => {
   const source = `
     function render(React, items) {
       function item(x) { return <li>{x}</li>; }
@@ -320,12 +311,12 @@ test("preserves JSX factories and finds helpers inside inline callbacks", async 
       });
     }
   `;
-  const output = await extractFunctions(source, "render.jsx");
-  assert.deepEqual(topLevel(output, "render.jsx"), ["render", "increment"]);
+  const output = await extractFunctions(source, 'render.jsx');
+  assert.deepEqual(topLevel(output, 'render.jsx'), ['render', 'increment']);
   assert.match(output, /function item\(x\)/);
 });
 
-test("keeps comments, identical text inside strings, and automatic semicolon boundaries", async () => {
+test('keeps comments, identical text inside strings, and automatic semicolon boundaries', async () => {
   const output = await checkBehavior(
     `
     function outer() {
@@ -335,37 +326,31 @@ test("keeps comments, identical text inside strings, and automatic semicolon bou
       return text + inner()
     }
   `,
-    "outer()",
+    'outer()',
   );
-  assert.deepEqual(topLevel(output), ["outer", "inner"]);
+  assert.deepEqual(topLevel(output), ['outer', 'inner']);
   assert.match(output, /\/\* helper \*\//);
   assert.match(output, /\/\/ trailing/);
 });
 
-test("finds helpers inside TSX event handlers but keeps stateful callbacks local", async () => {
-  const code = readFileSync(
-    path.join(__dirname, "../samples/sample.tsx"),
-    "utf8",
-  );
-  const output = await extractFunctions(code, "sample.tsx");
-  assert.deepEqual(topLevel(output, "sample.tsx"), [
-    "some",
-    "MathOperations",
-    "handleNumber2ChangeSubFunction",
+test('finds helpers inside TSX event handlers but keeps stateful callbacks local', async () => {
+  const code = readFileSync(path.join(__dirname, '../samples/sample.tsx'), 'utf8');
+  const output = await extractFunctions(code, 'sample.tsx');
+  assert.deepEqual(topLevel(output, 'sample.tsx'), [
+    'MathOperations',
+    'makeHandler',
+    'parseNumber',
   ]);
   assert.match(output, /export default function MathOperations/);
   assert.match(output, /onClick=\{add\}/);
   assert.match(output, /const add = /);
 });
 
-test("the TSX example accepts input and computes the same results after extraction", async () => {
-  const code = readFileSync(
-    path.join(__dirname, "../samples/sample.tsx"),
-    "utf8",
-  );
-  for (const source of [code, await extractFunctions(code, "sample.tsx")]) {
+test('the TSX example accepts input and computes the same results after extraction', async () => {
+  const code = readFileSync(path.join(__dirname, '../samples/sample.tsx'), 'utf8');
+  for (const source of [code, await extractFunctions(code, 'sample.tsx')]) {
     const { outputText, diagnostics } = ts.transpileModule(source, {
-      fileName: "sample.tsx",
+      fileName: 'sample.tsx',
       compilerOptions: {
         jsx: ts.JsxEmit.React,
         module: ts.ModuleKind.CommonJS,
@@ -383,7 +368,7 @@ test("the TSX example accepts input and computes the same results after extracti
       exports: component,
       alert: (message) => alerts.push(message),
       require: () => ({
-        default: require("preact/compat"),
+        default: require('preact/compat'),
         useState(initial) {
           const index = hook++;
           return [
@@ -400,30 +385,23 @@ test("the TSX example accepts input and computes the same results after extracti
       return component.default().props.children.map((child) => child.props);
     }
     const [first, second] = render();
-    first.oninput({ currentTarget: { value: "12" } });
-    second.oninput({ currentTarget: { value: "3" } });
+    first.oninput({ currentTarget: { value: '12' } });
+    second.oninput({ currentTarget: { value: '3' } });
     const buttons = render().slice(2, 6);
     const results = buttons.map((button) => {
       button.onClick();
       return render()[6].children[1];
     });
     assert.deepEqual([...results], [15, 9, 36, 4]);
-    second.oninput({ currentTarget: { value: "0" } });
+    second.oninput({ currentTarget: { value: '0' } });
     render()[5].onClick();
-    assert.deepEqual(alerts, ["Cannot divide by zero."]);
+    assert.deepEqual(alerts, ['Cannot divide by zero.']);
   }
 });
 
-test("leaves files without helpers untouched and reports malformed input", async () => {
-  for (const source of [
-    "",
-    "// comment only",
-    "export const square = x => x * x;",
-  ]) {
+test('leaves files without helpers untouched and reports malformed input', async () => {
+  for (const source of ['', '// comment only', 'export const square = x => x * x;']) {
     assert.equal(await extractFunctions(source), source);
   }
-  await assert.rejects(
-    extractFunctions("function broken( {", "bad.ts"),
-    /bad\.ts:1:/,
-  );
+  await assert.rejects(extractFunctions('function broken( {', 'bad.ts'), /bad\.ts:1:/);
 });

@@ -1,22 +1,19 @@
-import path from "node:path";
-import ts from "typescript";
-import prettier from "prettier";
+import path from 'node:path';
+import ts from 'typescript';
+import prettier from 'prettier';
 
 type Helper = ts.FunctionDeclaration | ts.VariableStatement;
 
 function isDirective(
   statement: ts.Statement,
 ): statement is ts.ExpressionStatement & { expression: ts.StringLiteral } {
-  return (
-    ts.isExpressionStatement(statement) &&
-    ts.isStringLiteral(statement.expression)
-  );
+  return ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression);
 }
 
 function hasUseStrict(block: ts.SourceFile | ts.Block): boolean {
   for (const statement of block.statements) {
     if (!isDirective(statement)) break;
-    if (statement.expression.text === "use strict") return true;
+    if (statement.expression.text === 'use strict') return true;
   }
   return false;
 }
@@ -24,8 +21,7 @@ function hasUseStrict(block: ts.SourceFile | ts.Block): boolean {
 // Only lift declarations directly in a function body. A block declaration can
 // have conditional initialization or different bindings in sloppy scripts.
 function helperName(node: Helper): ts.Identifier | undefined {
-  if (!ts.isBlock(node.parent) || !ts.isFunctionLike(node.parent.parent))
-    return;
+  if (!ts.isBlock(node.parent) || !ts.isFunctionLike(node.parent.parent)) return;
   // Removing a declaration must not turn a later string into a directive.
   const statements = node.parent.statements;
   const next = statements[statements.indexOf(node) + 1];
@@ -47,8 +43,7 @@ function helperName(node: Helper): ts.Identifier | undefined {
 function isPropertyName(id: ts.Identifier) {
   const { parent } = id;
   return (
-    ((ts.isPropertyAccessExpression(parent) ||
-      ts.isPropertyAssignment(parent)) &&
+    ((ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) &&
       parent.name === id) ||
     (ts.isBindingElement(parent) && parent.propertyName === id) ||
     (ts.isQualifiedName(parent) && parent.right === id)
@@ -67,17 +62,12 @@ function isDirectCall(id: ts.Identifier) {
 }
 
 function importsAtRuntime(statement: ts.Statement): boolean {
-  if (ts.isImportDeclaration(statement))
-    return !statement.importClause?.isTypeOnly;
+  if (ts.isImportDeclaration(statement)) return !statement.importClause?.isTypeOnly;
   if (ts.isImportEqualsDeclaration(statement)) return !statement.isTypeOnly;
-  return (
-    ts.isExportDeclaration(statement) &&
-    !!statement.moduleSpecifier &&
-    !statement.isTypeOnly
-  );
+  return ts.isExportDeclaration(statement) && !!statement.moduleSpecifier && !statement.isTypeOnly;
 }
 
-const globalObjects = new Set(["globalThis", "window", "self", "global"]);
+const globalObjects = new Set(['globalThis', 'window', 'self', 'global']);
 
 function accessedProperty(node: ts.Node): string | undefined {
   const access = node.parent;
@@ -95,14 +85,14 @@ function accessedProperty(node: ts.Node): string | undefined {
 
 // These bindings may already exist in a script or the CommonJS wrapper.
 const reserved = new Set([
-  "undefined",
-  "NaN",
-  "Infinity",
-  "require",
-  "module",
-  "exports",
-  "__dirname",
-  "__filename",
+  'undefined',
+  'NaN',
+  'Infinity',
+  'require',
+  'module',
+  'exports',
+  '__dirname',
+  '__filename',
 ]);
 
 function canMove(
@@ -114,8 +104,7 @@ function canMove(
 ): boolean {
   // Don't merge overloads, shadow another name, or share a function object
   // across invocations if it escapes, is reassigned, or has properties.
-  if (symbol.declarations?.length !== 1 || reserved.has(name.text))
-    return false;
+  if (symbol.declarations?.length !== 1 || reserved.has(name.text)) return false;
   return uses.every((id) => {
     if (id === name) return true;
     if (symbolOf(checker, id) !== symbol || !isDirectCall(id)) return false;
@@ -124,18 +113,14 @@ function canMove(
     // function could run earlier, even if they appear later in the source.
     return (
       ts.isFunctionDeclaration(node) ||
-      (id.pos >= node.end &&
-        ts.findAncestor(id, ts.isFunctionLike) === node.parent.parent)
+      (id.pos >= node.end && ts.findAncestor(id, ts.isFunctionLike) === node.parent.parent)
     );
   });
 }
 
 // Return the other declarations that would have to move with this helper.
 // An implicit dependency on the current context disqualifies it altogether.
-function dependenciesOf(
-  node: Helper,
-  checker: ts.TypeChecker,
-): Set<ts.Symbol> | undefined {
+function dependenciesOf(node: Helper, checker: ts.TypeChecker): Set<ts.Symbol> | undefined {
   const required = new Set<ts.Symbol>();
   const source = node.getSourceFile();
 
@@ -153,7 +138,7 @@ function dependenciesOf(
       return true;
 
     if (ts.isIdentifier(child) && !isPropertyName(child)) {
-      if (child.text === "arguments") return true;
+      if (child.text === 'arguments') return true;
       const ref = symbolOf(checker, child);
       // A named function expression has a second, private self-binding.
       if (
@@ -196,7 +181,7 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
     if (ts.isWithStatement(node)) dynamicScope = true;
     const isName = ts.isIdentifier(node) && !isPropertyName(node);
     if (isName) {
-      if (node.text === "eval") dynamicScope = true;
+      if (node.text === 'eval') dynamicScope = true;
       if (!names.has(node.text)) names.set(node.text, []);
       names.get(node.text)!.push(node);
     }
@@ -211,8 +196,7 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
           !checker.resolveName(node.text, node, ts.SymbolFlags.Value, true)))
     ) {
       const key = accessedProperty(node);
-      if (key === undefined || globalObjects.has(key))
-        unknownGlobalProperty = true;
+      if (key === undefined || globalObjects.has(key)) unknownGlobalProperty = true;
       else globalProperties.add(key);
     }
     if (ts.isFunctionDeclaration(node) || ts.isVariableStatement(node)) {
@@ -223,9 +207,7 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
           node.parent,
           (parent) =>
             ts.isModuleDeclaration(parent) ||
-            (!strict &&
-              (ts.isClassLike(parent) ||
-                (ts.isBlock(parent) && hasUseStrict(parent)))),
+            (!strict && (ts.isClassLike(parent) || (ts.isBlock(parent) && hasUseStrict(parent)))),
         )
       ) {
         candidates.set(node, name);
@@ -236,10 +218,7 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
   collect(source);
   if (dynamicScope) return [];
 
-  const movable = new Map<
-    ts.Symbol,
-    { helper: Helper; required: Set<ts.Symbol> }
-  >();
+  const movable = new Map<ts.Symbol, { helper: Helper; required: Set<ts.Symbol> }>();
   for (const [node, name] of candidates) {
     if (
       ts.isFunctionDeclaration(node) &&
@@ -249,8 +228,7 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker): Helper[] {
     const uses = names.get(name.text)!;
     // A circular import can call an exported function before any module
     // initializer runs. Only an unreferenced const is safe in that case.
-    if (canHaveImportCycle && ts.isVariableStatement(node) && uses.length > 1)
-      continue;
+    if (canHaveImportCycle && ts.isVariableStatement(node) && uses.length > 1) continue;
     const symbol = checker.getSymbolAtLocation(name);
     if (!symbol || !canMove(node, name, symbol, uses, checker)) continue;
     const required = dependenciesOf(node, checker);
@@ -288,26 +266,18 @@ function lift(source: ts.SourceFile, ordered: Helper[]): string {
   // The preorder walk puts children immediately after their parent. Cut by
   // source position so identical strings, comments and JSX text are untouched.
   function cut(start: number, end: number): string {
-    let result = "";
+    let result = '';
     while (index < ordered.length && ordered[index].end <= end) {
       const helper = ordered[index++];
-      const first =
-        ts.isBlock(helper.parent) && helper.parent.statements[0] === helper;
+      const first = ts.isBlock(helper.parent) && helper.parent.statements[0] === helper;
       const from = first
         ? helper.pos
-        : ts.getLeadingCommentRanges(text, helper.pos)?.[0].pos ??
-          helper.getStart(source);
+        : ts.getLeadingCommentRanges(text, helper.pos)?.[0].pos ?? helper.getStart(source);
       const to = endWithComments(text, helper.end);
       // Separate expressions that might otherwise join across the removed node.
-      result += text.slice(start, from) + ";";
-      const terminator =
-        ts.isVariableStatement(helper) && text[helper.end - 1] !== ";"
-          ? ";"
-          : "";
-      moved.set(
-        helper,
-        cut(from, helper.end) + terminator + text.slice(helper.end, to),
-      );
+      result += text.slice(start, from) + ';';
+      const terminator = ts.isVariableStatement(helper) && text[helper.end - 1] !== ';' ? ';' : '';
+      moved.set(helper, cut(from, helper.end) + terminator + text.slice(helper.end, to));
       start = to;
     }
     return result + text.slice(start, end);
@@ -317,9 +287,7 @@ function lift(source: ts.SourceFile, ordered: Helper[]): string {
   let prefix = ts.getShebang(text)?.length ?? 0;
   for (const comment of ts.getLeadingCommentRanges(text, 0) ?? []) {
     if (
-      /^\/\/\/|@ts-(?:no)?check|@jsx|@license|@preserve/.test(
-        text.slice(comment.pos, comment.end),
-      )
+      /^\/\/\/|@ts-(?:no)?check|@jsx|@license|@preserve/.test(text.slice(comment.pos, comment.end))
     ) {
       prefix = comment.end;
     }
@@ -334,23 +302,15 @@ function lift(source: ts.SourceFile, ordered: Helper[]): string {
     ...ordered.filter(ts.isVariableStatement).map((node) => moved.get(node)),
     body,
     ...ordered.filter(ts.isFunctionDeclaration).map((node) => moved.get(node)),
-  ].join("\n\n");
+  ].join('\n\n');
 }
 
-/** Extract independent nested helpers without reading or executing the input file. */
-export async function extractFunctions(
-  code: string,
-  fileName = "input.ts",
-): Promise<string> {
+/** @internal Shared in-memory parser for the snippet and full-file APIs. */
+export function parseSource(code: string, fileName = 'input.ts') {
   if (!/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(fileName)) {
-    throw new Error("Expected a JavaScript or TypeScript source file.");
+    throw new Error('Expected a JavaScript or TypeScript source file.');
   }
-  const source = ts.createSourceFile(
-    path.basename(fileName),
-    code,
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const source = ts.createSourceFile(path.basename(fileName), code, ts.ScriptTarget.Latest, true);
   const options: ts.CompilerOptions = {
     allowJs: true,
     jsx: ts.JsxEmit.Preserve,
@@ -366,14 +326,18 @@ export async function extractFunctions(
   });
   const [error] = program.getSyntacticDiagnostics(source);
   if (error) {
-    const { line, character } = source.getLineAndCharacterOfPosition(
-      error.start ?? 0,
-    );
+    const { line, character } = source.getLineAndCharacterOfPosition(error.start ?? 0);
     throw new SyntaxError(
-      `${fileName}:${line + 1}:${character + 1} ${ts.flattenDiagnosticMessageText(error.messageText, "\n")}`,
+      `${fileName}:${line + 1}:${character + 1} ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`,
     );
   }
 
+  return { source, program };
+}
+
+/** Lift independent helpers in a complete file. The filename selects JS, TS, JSX or TSX syntax. */
+export async function extractFunctions(code: string, fileName = 'input.ts'): Promise<string> {
+  const { source, program } = parseSource(code, fileName);
   const helpers = findHelpers(source, program.getTypeChecker());
   if (!helpers.length) return code;
   return prettier.format(lift(source, helpers), { filepath: fileName });
