@@ -1,13 +1,12 @@
 import path from 'node:path';
 import ts from 'typescript';
 import prettier from 'prettier';
-import {
-  FunctionOptions,
-  FunctionSelection,
-  isWrapper,
-  outerExpression,
-  selectFunctions,
-} from './functionKinds';
+import { FunctionOptions, isWrapper, outerExpression, selectFunctions } from './functionKinds';
+
+export interface RefactorOptions extends FunctionOptions {
+  /** Preserve contextual typing in JavaScript checked by a TypeScript project. */
+  checkJs?: boolean;
+}
 
 type Helper = ts.FunctionDeclaration | ts.VariableStatement;
 type InlineFunction = ts.FunctionExpression | ts.ArrowFunction;
@@ -69,9 +68,10 @@ function isPropertyName(id: ts.Identifier) {
   );
 }
 
-function symbolOf(checker: ts.TypeChecker, id: ts.Identifier) {
-  // In { value }, the property symbol is distinct from the captured variable.
-  return ts.isShorthandPropertyAssignment(id.parent)
+/** @internal Resolve the binding of a shorthand name, but not its default initializer. */
+export function symbolOf(checker: ts.TypeChecker, id: ts.Identifier) {
+  // In ({ value = fallback } = obj), only value is the shorthand name.
+  return ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id
     ? checker.getShorthandAssignmentValueSymbol(id.parent)
     : checker.getSymbolAtLocation(id);
 }
@@ -81,10 +81,17 @@ function isDirectCall(id: ts.Identifier) {
   return ts.isCallExpression(callee.parent) && callee.parent.expression === callee;
 }
 
-function isNarrowed(checker: ts.TypeChecker, ref: ts.Symbol, id: ts.Identifier) {
+function needsEnclosingType(
+  checker: ts.TypeChecker,
+  ref: ts.Symbol,
+  id: ts.Identifier,
+  checked: boolean,
+) {
   if (!(ref.flags & ts.SymbolFlags.Variable)) return false;
   const declared = checker.getTypeOfSymbolAtLocation(ref, id.getSourceFile());
-  if (ts.isShorthandPropertyAssignment(id.parent)) {
+  // An unresolved call or imported type can obscure a union behind 'any'.
+  if (checked && declared.flags & ts.TypeFlags.Any) return true;
+  if (ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id) {
     // The property has a separate symbol. Its inferred type can also widen
     // a literal (e.g. 42 to number) without any enclosing guard.
     const used = checker.getTypeAtLocation(id);
@@ -130,7 +137,7 @@ function accessedProperty(node: ts.Node) {
   }
 }
 
-// These bindings may already exist in a script or the CommonJS wrapper.
+// The CommonJS wrapper supplies names outside the standard libraries.
 const reserved = new Set([
   'undefined',
   'NaN',
@@ -152,6 +159,10 @@ function canMove(
   // Don't merge overloads, shadow another name, or share a function object
   // across invocations if it escapes, is reassigned, or has properties.
   if (symbol.declarations?.length !== 1 || reserved.has(name.text)) return false;
+  // Include ambient globals even in modules. Emitted code can use them
+  // implicitly, e.g. Object.defineProperty in a CommonJS export prologue.
+  if (checker.resolveName(name.text, node.getSourceFile(), ts.SymbolFlags.Value, false))
+    return false;
   return uses.every((id) => {
     if (id === name) return true;
     if (symbolOf(checker, id) !== symbol || !isDirectCall(id)) return false;
@@ -170,6 +181,7 @@ function canMove(
 function dependenciesOf(
   node: Helper | InlineFunction,
   checker: ts.TypeChecker,
+  checked: boolean,
 ): Set<ts.Symbol> | undefined {
   const required = new Set<ts.Symbol>();
   const source = node.getSourceFile();
@@ -190,6 +202,9 @@ function dependenciesOf(
     if (ts.isIdentifier(child) && !isPropertyName(child)) {
       if (child.text === 'arguments') return true;
       const ref = symbolOf(checker, child);
+      // An ambient binding outside this file may have been narrowed by an
+      // enclosing guard. Without its declaration we cannot prove otherwise.
+      if (checked && !ref) return true;
       // A named function expression has a second, private self-binding.
       if (
         ref?.valueDeclaration &&
@@ -198,10 +213,14 @@ function dependenciesOf(
         !isDirectCall(child)
       )
         return true;
-      if (ref?.declarations?.some((d) => d.pos < node.pos || d.end > node.end)) {
+      if (
+        ref?.declarations?.some(
+          (d) => d.getSourceFile() !== source || d.pos < node.pos || d.end > node.end,
+        )
+      ) {
         if (checker.resolveName(child.text, source, ref.flags, false) !== ref) {
           required.add(ref);
-        } else if (isNarrowed(checker, ref, child)) {
+        } else if (needsEnclosingType(checker, ref, child, checked)) {
           // A guard in the enclosing function may be lost at file scope.
           return true;
         }
@@ -234,14 +253,20 @@ function canLiftIife(fn: InlineFunction, checked: boolean, checker: ts.TypeCheck
   return !!ts.findAncestor(call, ts.isFunctionLike);
 }
 
-function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker, selected: Selector): Move[] {
+function findHelpers(
+  source: ts.SourceFile,
+  checker: ts.TypeChecker,
+  selected: Selector,
+  checkJs: boolean,
+): Move[] {
   const names = new Map<string, ts.Identifier[]>();
   const candidates = new Map<Helper, ts.Identifier>();
   const iifes: InlineFunction[] = [];
   const isModule = ts.isExternalModule(source);
   const strict = isModule || hasUseStrict(source);
   const canHaveImportCycle = source.statements.some(importsAtRuntime);
-  const checked = !(source.flags & ts.NodeFlags.JavaScriptFile) || /@ts-check\b/.test(source.text);
+  const checked =
+    checkJs || !(source.flags & ts.NodeFlags.JavaScriptFile) || /@ts-check\b/.test(source.text);
   const globalProperties = new Set<string>();
   let dynamicScope = false;
 
@@ -314,7 +339,7 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker, selected: S
     if (canHaveImportCycle && ts.isVariableStatement(node) && uses.length > 1) continue;
     const symbol = checker.getSymbolAtLocation(name);
     if (!symbol || !canMove(node, name, symbol, uses, checker)) continue;
-    const required = dependenciesOf(node, checker);
+    const required = dependenciesOf(node, checker, checked);
     if (required) movable.set(symbol, { helper: node, required });
   }
 
@@ -336,7 +361,7 @@ function findHelpers(source: ts.SourceFile, checker: ts.TypeChecker, selected: S
   const moves: Move[] = Array.from(movable.values(), ({ helper }) => ({ node: helper }));
   let suffix = 0;
   for (const node of iifes) {
-    const required = dependenciesOf(node, checker);
+    const required = dependenciesOf(node, checker, checked);
     if (!required || Array.from(required).some((ref) => !movable.has(ref))) continue;
     let replacement: string;
     do {
@@ -411,31 +436,71 @@ function lift(source: ts.SourceFile, ordered: Move[]): string {
   ].join('\n\n');
 }
 
+// Reuse only TypeScript's built-in declarations. Never cache user source or
+// follow imports and triple-slash paths from the supplied string.
+const libraries = new Map<string, ts.SourceFile>();
+
+// TypeScript reports these JavaScript syntax errors during binding/checking.
+// Ignore conflicts with external declarations such as the DOM's global name.
+function invalidBinding(error: ts.Diagnostic, source: ts.SourceFile) {
+  if (error.code === 1347) return true; // "use strict" with non-simple parameters
+  return error.code === 2451 && !error.relatedInformation?.some((d) => d.file !== source);
+}
+
 /** @internal Shared in-memory parser for the snippet and full-file APIs. */
-export function parseSource(code: string, fileName = 'input.ts') {
+export function parseSource(
+  code: string,
+  fileName = 'input.ts',
+  { prefix = '', refactor = false }: { prefix?: string; refactor?: boolean } = {},
+) {
   if (!/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(fileName)) {
     throw new Error('Expected a JavaScript or TypeScript source file.');
   }
-  const source = ts.createSourceFile(path.basename(fileName), code, ts.ScriptTarget.Latest, true);
+  const source = ts.createSourceFile(
+    path.basename(fileName),
+    prefix + code,
+    ts.ScriptTarget.Latest,
+    true,
+  );
   const options: ts.CompilerOptions = {
     allowJs: true,
+    checkJs: refactor,
     jsx: ts.JsxEmit.Preserve,
-    noLib: true,
+    noLib: !refactor,
     noResolve: true,
     strictNullChecks: true,
+    target: ts.ScriptTarget.ESNext,
     types: [],
   };
+  const host = ts.createCompilerHost(options);
+  const libDir = path.dirname(ts.getDefaultLibFilePath(options));
   const program = ts.createProgram([source.fileName], options, {
-    ...ts.createCompilerHost(options),
-    getSourceFile: (name) => (name === source.fileName ? source : undefined),
+    ...host,
+    getSourceFile(name, target) {
+      if (name === source.fileName) return source;
+      if (
+        !refactor ||
+        path.dirname(name) !== libDir ||
+        !/^lib\..+\.d\.ts$/.test(path.basename(name))
+      )
+        return;
+      const cached = libraries.get(name);
+      if (cached) return cached;
+      const lib = host.getSourceFile(name, target);
+      if (lib) libraries.set(name, lib);
+      return lib;
+    },
     fileExists: (name) => name === source.fileName,
-    readFile: (name) => (name === source.fileName ? code : undefined),
+    readFile: (name) => (name === source.fileName ? source.text : undefined),
   });
-  const [error] = program.getSyntacticDiagnostics(source);
+  const error =
+    program.getSyntacticDiagnostics(source)[0] ??
+    (refactor && program.getSemanticDiagnostics(source).find((d) => invalidBinding(d, source)));
   if (error) {
     const { line, character } = source.getLineAndCharacterOfPosition(error.start ?? 0);
+    const column = character + 1 - (line === 0 ? prefix.length : 0);
     throw new SyntaxError(
-      `${fileName}:${line + 1}:${character + 1} ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`,
+      `${fileName}:${line + 1}:${column} ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`,
     );
   }
 
@@ -443,22 +508,25 @@ export function parseSource(code: string, fileName = 'input.ts') {
 }
 
 /** Lift independent helpers in a complete file. Only selected, safe helpers can move. */
-export function extractFunctions(code: string, options?: FunctionOptions): Promise<string>;
+export function extractFunctions(code: string, options?: RefactorOptions): Promise<string>;
 export function extractFunctions(
   code: string,
   fileName?: string,
-  options?: FunctionSelection,
+  options?: Omit<RefactorOptions, 'fileName'>,
 ): Promise<string>;
 export async function extractFunctions(
   code: string,
-  fileOrOptions: string | FunctionOptions = 'input.ts',
-  options: FunctionSelection = {},
+  fileOrOptions: string | RefactorOptions = 'input.ts',
+  options: Omit<RefactorOptions, 'fileName'> = {},
 ): Promise<string> {
   const { fileName = 'input.ts', ...selection } =
     typeof fileOrOptions === 'string' ? { ...options, fileName: fileOrOptions } : fileOrOptions;
   const selected = selectFunctions(selection);
-  const { source, program } = parseSource(code, fileName);
-  const helpers = findHelpers(source, program.getTypeChecker(), selected);
+  const { source, program } = parseSource(code, fileName, { refactor: true });
+  const helpers = findHelpers(source, program.getTypeChecker(), selected, !!selection.checkJs);
   if (!helpers.length) return code;
-  return prettier.format(lift(source, helpers), { filepath: fileName });
+  return prettier.format(lift(source, helpers), {
+    filepath: fileName,
+    embeddedLanguageFormatting: 'off',
+  });
 }

@@ -6,7 +6,40 @@ fail() {
   exit 1
 }
 
+test_and_pack() {
+  npm ci --ignore-scripts
+  npm test
+  archive=$(npm pack --ignore-scripts --silent)
+}
+
 [[ $(git rev-parse HEAD) == "$RELEASE_SHA" ]] || fail "unexpected checkout"
+
+# Publication can fail after the atomic Git push. Rebuild only a stable
+# version commit already merged into the trusted develop checkout.
+if [[ -n ${RECOVER_VERSION:-} ]]; then
+  release=$RECOVER_VERSION
+  unset RECOVER_VERSION
+  [[ $GITHUB_REF == refs/heads/develop && $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+    fail "recover from develop with a version in X.Y.Z format"
+  tag="v$release"
+  ref="refs/tags/$tag"
+  [[ $(git cat-file -t "$ref") == tag ]] || fail "expected an annotated tag $tag"
+  stable=$(git rev-parse --verify "$ref^{commit}")
+  git merge-base --is-ancestor "$stable" "$RELEASE_SHA" || fail "$tag is outside develop history"
+  git diff --quiet "$stable^" "$stable" -- . ':!package.json' ':!package-lock.json' ||
+    fail "$tag includes changes beyond a version bump"
+  parent=$(git show "$stable^:package.json" | node -p "JSON.parse(require('fs').readFileSync(0)).version")
+  [[ $parent == "$release-SNAPSHOT" ]] || fail "unexpected parent version $parent"
+
+  git switch --detach "$stable"
+  [[ $(node -p "require('./package.json').version") == "$release" ]] || fail "version does not match $tag"
+  test_and_pack
+  # Use develop's publisher even when the tag predates it.
+  git switch --detach "$RELEASE_SHA"
+  printf 'tag=%s\narchive=%s\n' "$tag" "$archive" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
+
 snapshot=$(node -p "require('./package.json').version")
 
 # A release branch may have published this exact tree before the PR closed.
@@ -47,9 +80,7 @@ git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 git switch --detach "$RELEASE_SHA"
 npm version "$release" --no-git-tag-version --ignore-scripts
-npm ci --ignore-scripts
-npm test
-archive=$(npm pack --ignore-scripts --silent)
+test_and_pack
 git commit -m "Release $release" -- package.json package-lock.json
 stable=$(git rev-parse HEAD)
 git tag -a "$tag" -m "Release $release"

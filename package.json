@@ -4,6 +4,13 @@
   "description": "Move independent nested functions to file scope or extract function snippets from JavaScript and TypeScript.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "extractor": [
+        "dist/extractor.d.ts"
+      ]
+    }
+  },
   "bin": {
     "funkout": "dist/index.js"
   },

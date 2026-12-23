@@ -48,11 +48,40 @@ test('formats snippets individually on request', async () => {
   expect(pretty[0]).toMatch(/^function outer\(x\) \{\n/);
 });
 
+test('formatting preserves tagged template data', async () => {
+  const [render] = await extractAndFormat('function render(css){return css`.item{color:red}`}', {
+    format: true,
+  });
+  expect(runInNewContext(`(${render})(String.raw)`)).toBe('.item{color:red}');
+});
+
 test('disabling deduplication retains the versions with nested declarations', () => {
   const code = 'function outer(){function inner(){} inner()}';
   const [clean, original, inner] = extractFunctionsFromCode(code, { dedupe: false });
   expect(extractFunctionsFromCode(code)).toStrictEqual([clean, inner]);
   expect(original).toMatch(/function inner/);
+});
+
+test('removing a declaration never turns a later string into a directive', async () => {
+  const code = 'function outer(a = 1) { "existing"; function inner() {} "use strict"; return a; }';
+  for (const format of [false, true]) {
+    const [clean, original, inner] = await extractAndFormat(code, { format, dedupe: false });
+    expect(clean).not.toContain('function inner');
+    expect(original).toContain('function inner');
+    expect(inner).toMatch(/^function inner/);
+    expect(runInNewContext(`(${clean})()`)).toBe(1);
+  }
+});
+
+test('named expressions keep private self-references but prefer the binding when unused', () => {
+  const [factorial, identity, shadowed] = extractFunctionsFromCode(`
+    const factorial = (function recur(n) { return n ? n * recur(n - 1) : 1; });
+    const identity = function self() { return { self }; };
+    const shadowed = function other(other) { return other; };
+  `);
+  expect(runInNewContext(`(${factorial})(4)`)).toBe(24);
+  expect(runInNewContext(`const fn = ${identity}; fn().self === fn`)).toBe(true);
+  expect(shadowed).toMatch(/^function shadowed\(/);
 });
 
 test('preserves accessors, async generators and generic types', () => {
@@ -124,6 +153,26 @@ test('a trailing comment after a semicolon does not break anonymous snippets', (
   }
   const [generator] = extractFunctionsFromCode('async function* (x) { yield x; }; // note');
   expect(generator).toMatch(/^async function\* anonymousFunc/);
+});
+
+test('anonymous snippets allow comments and report the original line and column', () => {
+  const [commented] = extractFunctionsFromCode(
+    '// description\nfunction /* note */ (x) { return x; };',
+  );
+  expect(runInNewContext(`(${commented})(8)`)).toBe(8);
+  const [generator] = extractFunctionsFromCode(
+    '/* doc */ async /* note */ function /* name */ * /* type */ <T>(x: T) { yield x; }',
+  );
+  expect(generator).toMatch(/^async .*function\* .*anonymousFunc<T>/);
+  const broken = 'function (x) {';
+  for (const [prefix, line] of [
+    ['', 1],
+    ['// description\n', 2],
+  ] as const) {
+    expect(() => extractFunctionsFromCode(prefix + broken)).toThrow(
+      `input.ts:${line}:${broken.length + 1} `,
+    );
+  }
 });
 
 test('anonymous callbacks, IIFEs and returned functions are distinct, even on one line', () => {

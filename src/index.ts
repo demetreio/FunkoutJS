@@ -2,11 +2,13 @@
 import { lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import ts from 'typescript';
 import { extractFunctions } from './extractFunctions';
 import { extractAndFormat } from './extractor';
 import { functionKinds, validateKinds, FunctionKind } from './functionKinds';
 
 export * from './extractor';
+export type { RefactorOptions } from './extractFunctions';
 export { extractFunctions };
 
 const help = `Usage: funkout <file> [options]
@@ -14,6 +16,7 @@ const help = `Usage: funkout <file> [options]
 List function snippets from JavaScript, TypeScript, JSX or TSX source.
 
   --refactor            Print the complete file with independent helpers lifted
+  --check-js            Preserve checked JavaScript inference during refactoring
   --kinds <list>        Include any of these comma-separated function kinds
   --exclude-kinds <list> Skip these kinds even when included
   -o, --output <file>   Write to a separate file instead of stdout
@@ -21,12 +24,38 @@ List function snippets from JavaScript, TypeScript, JSX or TSX source.
   --format              Format snippets with Prettier
   --parser <name>       Set the Prettier parser for --format (default: babel-ts)
   --no-dedupe           Also include bodies before nested declarations are removed
-  --sample              Refactor a path under samples/ into generated/
+  --sample              Refactor a file in your ./samples/ into ./generated/
   -v, --version         Show version
   -h, --help            Show help
 
 Kinds: ${functionKinds.join(', ')}
+Example: funkout app.ts --refactor --kinds declaration,arrow -o app.refactored.ts
 Refactoring always checks whether a selected helper is safe to move.`;
+
+function projectChecksJs(input: string): boolean {
+  if (!/\.(?:[cm]?js|jsx)$/i.test(input)) return false;
+  let directory = path.dirname(path.resolve(input));
+  while (true) {
+    for (const name of ['tsconfig.json', 'jsconfig.json']) {
+      const file = path.join(directory, name);
+      if (!ts.sys.fileExists(file)) continue;
+      const { config, error } = ts.readConfigFile(file, ts.sys.readFile);
+      if (error) return true; // Keep contextual types when the config is unreadable.
+      // Resolve inherited options without enumerating the project's files.
+      const { options } = ts.parseJsonConfigFileContent(
+        config,
+        { ...ts.sys, readDirectory: () => [] },
+        directory,
+        {},
+        file,
+      );
+      return !!options.checkJs;
+    }
+    const parent = path.dirname(directory);
+    if (parent === directory) return false;
+    directory = parent;
+  }
+}
 
 function parseKinds(values?: string[]): readonly FunctionKind[] | undefined {
   if (!values) return;
@@ -64,6 +93,7 @@ async function runCLI() {
       version: { type: 'boolean', short: 'v' },
       output: { type: 'string', short: 'o' },
       refactor: { type: 'boolean' },
+      'check-js': { type: 'boolean' },
       kinds: { type: 'string', multiple: true },
       'exclude-kinds': { type: 'string', multiple: true },
       sample: { type: 'boolean' },
@@ -83,6 +113,8 @@ async function runCLI() {
     throw new Error('Snippet options cannot be combined with whole-file refactoring.');
   }
   if (values.parser && !values.format) throw new Error('--parser requires --format.');
+  if (values['check-js'] && !refactor)
+    throw new Error('--check-js requires --refactor or --sample.');
   if (values.sample) {
     if (values.output) throw new Error('--sample already writes to generated/.');
     if (path.parse(file).root || file.split(/[\\/]/).includes('..')) {
@@ -98,13 +130,19 @@ async function runCLI() {
   const code = readFileSync(input, 'utf8');
   let result: string;
   if (refactor) {
-    result = await extractFunctions(code, input, selection);
+    result = await extractFunctions(code, input, {
+      ...selection,
+      checkJs: values['check-js'] || projectChecksJs(input),
+    });
   } else {
     const list = await extractAndFormat(code, {
       ...selection,
       fileName: input,
       format: values.format,
       prettierParser: values.parser,
+      onFormatError(error, index) {
+        console.warn(`Kept snippet ${index + 1} unformatted. ${error.message.split('\n')[0]}`);
+      },
       dedupe: !values['no-dedupe'],
     });
     result = (values.json ? JSON.stringify(list, null, 2) : list.join('\n\n')) + '\n';
