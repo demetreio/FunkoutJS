@@ -258,6 +258,39 @@ test('keeps local reads, writes, shorthand references and their callers together
   expect(topLevel(output)).toStrictEqual(['offset', 'outer', 'square']);
 });
 
+test('destructuring assignment defaults retain the enclosing parameter', async () => {
+  for (const prefix of ['', 'const n = 0;']) {
+    for (const binding of ['function read(obj)', 'const read = (obj) =>']) {
+      const code = `
+        ${prefix}
+        function outer(n) {
+          ${binding} {
+            let value;
+            ({ value = n } = obj);
+            return value;
+          };
+          function independent() { return 1; }
+          return read({}) + independent();
+        }
+      `;
+      const output = await checkBehavior(code, 'outer(10)');
+      expect(topLevel(output)).toStrictEqual([...(prefix ? ['n'] : []), 'outer', 'independent']);
+    }
+  }
+});
+
+test('formatting a refactor preserves the raw data of tagged templates', async () => {
+  const code = [
+    'const css = String.raw;',
+    'function render() {',
+    '  function color() { return "red"; }',
+    '  return css`.item{color:${color()}}`;',
+    '}',
+  ].join('\n');
+  const output = await checkBehavior(code, 'render()');
+  expect(topLevel(output)).toStrictEqual(['css', 'render', 'color']);
+});
+
 test('does not capture global references or merge helpers from different scopes', async () => {
   const output = await checkBehavior(
     `
@@ -535,21 +568,124 @@ test('does not move helpers that depend on local types or split overloads', asyn
   expect(await extractFunctions(code)).toBe(code);
 });
 
-function checkTypes(code: string, file: string) {
+function checkTypes(code: string, file: string, ambient?: string) {
   const options: ts.CompilerOptions = {
     allowJs: true,
     checkJs: true,
     strict: true,
-    noLib: true,
+    noEmit: true,
+    skipLibCheck: true,
+    target: ts.ScriptTarget.ES2019,
     types: [],
   };
-  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
-  const program = ts.createProgram([file], options, {
-    ...ts.createCompilerHost(options),
-    getSourceFile: (name) => (name === file ? source : undefined),
+  // Keep the fixture in memory but let TypeScript load its real standard libraries.
+  const files = new Map([[file, code]]);
+  if (ambient) files.set('globals.d.ts', ambient);
+  const host = ts.createCompilerHost(options);
+  const program = ts.createProgram([...files.keys()], options, {
+    ...host,
+    getSourceFile(name, target, ...args) {
+      const text = files.get(name);
+      return text === undefined
+        ? host.getSourceFile(name, target, ...args)
+        : ts.createSourceFile(name, text, target, true);
+    },
   });
-  expect(program.getSemanticDiagnostics(source).map((d) => d.messageText)).toStrictEqual([]);
+  expect(ts.getPreEmitDiagnostics(program).map((d) => d.messageText)).toStrictEqual([]);
 }
+
+test('a local Object cannot shadow the CommonJS export initializer', async () => {
+  const code = `
+    export function outer() {
+      function Object() { return 1; }
+      function independent() { return 2; }
+      return Object() + independent();
+    }
+  `;
+  const output = await extractFunctions(code);
+  for (const source of [code, output]) {
+    const js = ts.transpile(source, {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2019,
+    });
+    expect(runInNewContext(`${js}\nexports.outer()`, { exports: {} })).toBe(3);
+  }
+  expect(topLevel(output)).toStrictEqual(['outer', 'independent']);
+});
+
+test('script helpers cannot redeclare DOM globals', async () => {
+  const code = `
+    function outer() {
+      const open = () => true;
+      const independent = () => false;
+      return open() || independent();
+    }
+  `;
+  const output = await extractFunctions(code);
+  checkTypes(code, 'case.ts');
+  checkTypes(output, 'case.ts');
+  expect(topLevel(output)).toStrictEqual(['independent', 'outer']);
+});
+
+test('guards on values inferred by Array.find still apply after extraction', async () => {
+  const code = `
+    const item = [1, 2].find(x => x > 1);
+    export function outer() {
+      if (item === undefined) return;
+      const read = () => item + 1;
+      const independent = () => 2;
+      return read() + independent();
+    }
+  `;
+  const output = await extractFunctions(code);
+  checkTypes(code, 'case.ts');
+  checkTypes(output, 'case.ts');
+  expect(topLevel(output)).toStrictEqual(['independent', 'item', 'outer']);
+});
+
+test('guards on ambient values declared in other files still apply after extraction', async () => {
+  const ambient = 'declare const value: { n: number } | undefined;';
+  const code = `
+    export function outer() {
+      if (!value) return;
+      const read = () => value.n;
+      const independent = () => 2;
+      return read() + independent();
+    }
+  `;
+  const output = await extractFunctions(code);
+  checkTypes(code, 'case.ts', ambient);
+  checkTypes(output, 'case.ts', ambient);
+  expect(topLevel(output)).toStrictEqual(['independent', 'outer']);
+});
+
+test('checkJs preserves IIFE parameter inference without a file pragma', async () => {
+  const code = `
+    function run() {
+      const independent = () => 3;
+      return ((x) => x * 2)(independent());
+    }
+  `;
+  const options = { fileName: 'input.js', checkJs: true };
+  const output = await extractFunctions(code, options);
+  checkTypes(code, options.fileName);
+  checkTypes(output, options.fileName);
+  expect(topLevel(output, options.fileName)).toStrictEqual(['independent', 'run']);
+});
+
+test('an unresolved initializer can hide a narrowed external return type', async () => {
+  const ambient = 'declare function lookup(): { n: number } | undefined;';
+  const code = `
+    const item = lookup();
+    export function outer() {
+      if (!item) return;
+      const read = () => item.n;
+      return read();
+    }
+  `;
+  checkTypes(code, 'case.ts', ambient);
+  expect(await extractFunctions(code)).toBe(code);
+});
 
 test('keeps helpers that depend on enclosing narrowing of a file-scope binding', async () => {
   const code = `

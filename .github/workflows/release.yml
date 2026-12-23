@@ -6,6 +6,11 @@ on:
   push:
     branches: ['release/*']
   workflow_dispatch:
+    inputs:
+      recover_version:
+        description: 'Recover a missing GitHub release or archive for X.Y.Z. Leave blank for a new release.'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -38,6 +43,15 @@ jobs:
           grep -q '^function initial(' result.ts
           node --input-type=module -e "import { extractFunctions } from 'funkoutjs'; await extractFunctions('');"
           node -e "require('funkoutjs/extractor').extractFunctionsFromCode('')"
+          cat > consumer.ts <<'EOF'
+          import { extractFunctions, type RefactorOptions } from 'funkoutjs';
+          import { extractFunctionsFromCode } from 'funkoutjs/extractor';
+          const options: RefactorOptions = { fileName: 'input.js', checkJs: true };
+          extractFunctions('', options).then(code => extractFunctionsFromCode(code));
+          EOF
+          tsc="$GITHUB_WORKSPACE/node_modules/.bin/tsc"
+          "$tsc" --strict --noEmit --target es2022 --module commonjs --moduleResolution node consumer.ts
+          "$tsc" --strict --noEmit --target es2022 --module node16 --moduleResolution node16 consumer.ts
 
   release:
     # Only a merged develop PR from this repository can release on master.
@@ -55,6 +69,7 @@ jobs:
       contents: write
     env:
       RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+      RECOVER_VERSION: ${{ inputs.recover_version }}
     concurrency:
       group: funkoutjs-release
       cancel-in-progress: false
@@ -67,12 +82,13 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Test, tag the release and merge the next snapshot into develop
+      - name: Prepare a new release or rebuild the requested tag
         id: release
         run: bash scripts/release.sh
       - name: Publish the tested package on GitHub
+        if: steps.release.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag }}
           ARCHIVE: ${{ steps.release.outputs.archive }}
-        run: gh release create "$TAG" "$ARCHIVE" --verify-tag --title "$TAG" --generate-notes
+        run: bash scripts/publish.sh

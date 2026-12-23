@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## Unreleased
 
+- Fixed lost captures in destructuring defaults, collisions with standard globals and changes to tagged template contents.
+- Preserved TypeScript narrowing for standard-library and unresolved values. JavaScript refactoring now observes project `checkJs` settings in the CLI and supports `--check-js` and the library's `checkJs` option.
+- Preserved recursive function expression names and directive behavior in snippets. Improved anonymous snippet diagnostics and warnings when formatting fails.
+- Rejected duplicate block-scoped declarations and invalid strict directives before writing refactored output.
+- Restored TypeScript resolution of `funkoutjs/extractor` for projects using legacy Node module resolution.
+- Added manual recovery for interrupted GitHub releases through the `recover_version` workflow input on `develop`.
+- Fixed parsing of anonymous function snippets with a semicolon followed by a comment.
+- Skip duplicate publication when a merge into `master` exactly matches an existing release tag in its history.
+
 ## [1.0.1] - 2026-12-20
 
 - Migrated the library, CLI and release tests to TypeScript and Jest. Type checks now include the tests.

@@ -40,6 +40,7 @@ CLI up to date. The library tests import TypeScript directly from `src/`.
 
 Pull requests type-check the source and tests, run Jest and install the
 packed archive in an empty project to check the CLI and library entry points.
+The consumer also compiles both TypeScript imports with Node and Node16 resolution.
 `test/release.test.ts` runs the real release script against a temporary
 local Git remote with an offline npm fixture.
 
@@ -68,3 +69,16 @@ For a release that leaves `master` unchanged, the existing alternatives are
 **Run workflow** on `develop` or creating `release/X.Y.Z` at the tip of
 `develop`. Both put the stable commit on `release/X.Y.Z` and advance
 `develop`. Use only one trigger per version.
+
+### Recover an interrupted publication
+
+If GitHub has the release tag and the next snapshot but the release or its
+archive is missing, choose **Run workflow** on `develop`. Enter the stable
+version in `recover_version`, for example `1.0.1` without the `v` prefix.
+Leaving it blank starts a new release.
+
+Recovery checks the annotated tag and its version bump in `develop` history,
+then rebuilds and tests the tagged commit. It creates a missing release or
+uploads a missing archive. A completed release is left alone. Drafts,
+prereleases and mismatched assets need manual inspection. Recovery never
+pushes branches or tags and never overwrites an asset.

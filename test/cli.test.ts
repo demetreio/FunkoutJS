@@ -93,6 +93,7 @@ test('both modes refuse to overwrite input and reject invalid arguments', () => 
     ['--refactor', '-o', input],
     ['--output'],
     ['--json', '--refactor'],
+    ['--check-js'],
     ['--unknown'],
   ]) {
     const result = cli(cwd, input, ...flags);
@@ -101,6 +102,34 @@ test('both modes refuse to overwrite input and reject invalid arguments', () => 
     expect(result.stderr.trim()).toBeTruthy();
     expect(fs.readFileSync(input, 'utf8')).toBe(source);
   }
+});
+
+test('checked JavaScript keeps IIFE inference through CLI options and project settings', () => {
+  const { cwd } = fixture();
+  const code = 'function run() { return ((x) => x * 2)(3); }';
+  fs.mkdirSync(path.join(cwd, 'src'));
+  fs.writeFileSync(path.join(cwd, 'src', 'app.js'), code);
+  const run = (...args: string[]) => cli(cwd, '--refactor', 'src/app.js', ...args);
+  fs.writeFileSync(path.join(cwd, 'tsconfig.json'), '{"compilerOptions":{"checkJs":false}}');
+  expect(run().stdout).toMatch(/^const anonymousHelper1/);
+  expect(run('--check-js')).toMatchObject({ status: 0, stdout: code, stderr: '' });
+  fs.writeFileSync(path.join(cwd, 'base.json'), '{"compilerOptions":{"checkJs":true}}');
+  fs.writeFileSync(path.join(cwd, 'tsconfig.json'), '{"extends":"./base.json"}');
+  expect(run()).toMatchObject({ status: 0, stdout: code, stderr: '' });
+  fs.writeFileSync(path.join(cwd, 'src', 'jsconfig.json'), '{"compilerOptions":{"checkJs":false}}');
+  expect(run().stdout).toMatch(/^const anonymousHelper1/);
+});
+
+test('parser warnings stay out of JSON and invalid parsers fail even on an empty list', () => {
+  const { cwd } = fixture();
+  fs.writeFileSync(path.join(cwd, 'app.ts'), 'const id = (x: number) => x;');
+  const result = cli(cwd, 'app.ts', '--json', '--format', '--parser', 'babel');
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual([expect.stringContaining('function id')]);
+  expect(result.stderr).toMatch(/snippet 1 unformatted/);
+  const invalid = cli(cwd, 'app.ts', '--format', '--kinds', 'getter', '--parser', 'typo');
+  expect(invalid.status).toBe(1);
+  expect(invalid.stderr).toMatch(/typo/);
 });
 
 test('CLI kind filters apply to both snippets and whole-file refactoring', () => {
@@ -193,6 +222,22 @@ test('invalid inputs fail without replacing an earlier result', () => {
     expect(result.stderr).not.toMatch(/\n\s+at /);
   }
   expect(fs.readFileSync(output, 'utf8')).toBe('keep me');
+});
+
+test('duplicate lexical declarations fail before replacing existing output', () => {
+  const { cwd } = fixture();
+  const output = path.join(cwd, 'previous.js');
+  fs.writeFileSync(output, 'keep me');
+  for (const code of [
+    'const answer = 1; const answer = 2;',
+    'function bad(x = 1) { "use strict"; return x; }',
+  ]) {
+    fs.writeFileSync(path.join(cwd, 'source.js'), code);
+    const result = cli(cwd, 'source.js', '--refactor', '-o', 'previous.js');
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/source\.js:1:/);
+    expect(fs.readFileSync(output, 'utf8')).toBe('keep me');
+  }
 });
 
 linkTest('hard')('the CLI refuses a generated file linked back to its source', () => {
